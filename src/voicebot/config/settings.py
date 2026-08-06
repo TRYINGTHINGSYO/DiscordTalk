@@ -5,9 +5,8 @@ from __future__ import annotations
 from enum import Enum
 from functools import lru_cache
 from pathlib import Path
-from typing import Sequence
 
-from pydantic import Field, field_validator
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -49,6 +48,9 @@ class Settings(BaseSettings):
     voicebot_vad_provider: str = "silero"
     voicebot_vad_silence_ms: int = 700
     voicebot_vad_speech_pad_ms: int = 120
+    voicebot_vad_min_speech_ms: int = 250
+    voicebot_vad_threshold: float = 0.5
+    voicebot_max_utterance_s: float = 20.0
 
     # ASR
     voicebot_asr_provider: str = "faster_whisper"

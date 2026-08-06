@@ -1,12 +1,12 @@
-"""Local microphone → ASR → LLM → TTS → speakers client."""
+"""Local microphone → VAD → ASR → (stub) LLM/TTS client."""
 
 from __future__ import annotations
 
 import argparse
+import signal
 import sys
 from pathlib import Path
 
-# Allow running without install: python -m apps.local_client.main
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "src"
 if str(SRC) not in sys.path:
@@ -15,35 +15,79 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 
-def build_pipeline(*, stub: bool = False):
+def _parse_device(value: str | None) -> int | str | None:
+    if value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        return value
+
+
+def build_local_stack(
+    *,
+    stub_asr: bool = False,
+    stub_llm_tts: bool = True,
+    asr_model: str | None = None,
+    asr_language: str | None = None,
+    mic_device: int | str | None = None,
+    silence_ms: int | None = None,
+    max_utterance_s: float | None = None,
+    min_speech_ms: int | None = None,
+):
     from voicebot.asr import create_asr
     from voicebot.asr.base import ASRConfig
+    from voicebot.asr.device import resolve_asr_device
     from voicebot.audio import SoundDeviceMicrophone, SoundDeviceSpeaker
     from voicebot.config import ensure_runtime_dirs, get_settings, load_persona
     from voicebot.conversation.policy import ResponsePolicy
     from voicebot.llm import create_llm
     from voicebot.llm.base import LLMConfig
-    from voicebot.pipeline import VoicePipeline
     from voicebot.privacy import PrivacyPolicy
     from voicebot.tts import create_tts
     from voicebot.tts.base import TTSConfig
+    from voicebot.vad import create_vad
+    from voicebot.vad.base import VADConfig
 
     settings = get_settings()
     ensure_runtime_dirs(settings)
     persona = load_persona(settings.voicebot_persona_path)
 
-    asr_name = "echo_stub" if stub else settings.voicebot_asr_provider
-    llm_name = "echo_stub" if stub else settings.voicebot_llm_provider
-    tts_name = "tone_stub" if stub else settings.voicebot_tts_provider
+    model = asr_model or settings.voicebot_asr_model
+    language = asr_language if asr_language is not None else settings.voicebot_asr_language
+    device = mic_device if mic_device is not None else _parse_device(settings.voicebot_mic_device)
+    silence = silence_ms if silence_ms is not None else settings.voicebot_vad_silence_ms
+    max_utt = max_utterance_s if max_utterance_s is not None else settings.voicebot_max_utterance_s
+    min_speech = min_speech_ms if min_speech_ms is not None else settings.voicebot_vad_min_speech_ms
+
+    asr_name = "echo_stub" if stub_asr else settings.voicebot_asr_provider
+    vad_name = "energy_stub" if stub_asr else settings.voicebot_vad_provider
+    llm_name = "echo_stub" if stub_llm_tts else settings.voicebot_llm_provider
+    tts_name = "tone_stub" if stub_llm_tts else settings.voicebot_tts_provider
+
+    resolved_device, resolved_compute = resolve_asr_device(
+        settings.voicebot_asr_device,
+        settings.voicebot_asr_compute_type,
+    )
 
     asr = create_asr(
         asr_name,
         ASRConfig(
-            model=settings.voicebot_asr_model,
+            model=model,
             device=settings.voicebot_asr_device,
             compute_type=settings.voicebot_asr_compute_type,
-            language=settings.voicebot_asr_language,
+            language=language,
             sample_rate=settings.voicebot_asr_sample_rate,
+        ),
+    )
+    vad = create_vad(
+        vad_name,
+        VADConfig(
+            sample_rate=settings.voicebot_asr_sample_rate,
+            silence_ms=silence,
+            speech_pad_ms=settings.voicebot_vad_speech_pad_ms,
+            threshold=settings.voicebot_vad_threshold,
+            min_speech_ms=min_speech,
         ),
     )
     llm = create_llm(
@@ -70,9 +114,12 @@ def build_pipeline(*, stub: bool = False):
         sample_rate=settings.voicebot_tts_sample_rate,
         device=settings.voicebot_speaker_device,
     )
+    # 20 ms blocks at input rate
+    block = max(1, int(settings.voicebot_input_sample_rate * 0.02))
     mic = SoundDeviceMicrophone(
         sample_rate=settings.voicebot_input_sample_rate,
-        device=settings.voicebot_mic_device,
+        device=device,
+        block_size=block,
     )
 
     policy = ResponsePolicy(
@@ -89,19 +136,137 @@ def build_pipeline(*, stub: bool = False):
         allowed_channel_ids=settings.allowed_channel_ids,
     )
 
+    meta = {
+        "asr_model": model,
+        "asr_language": language,
+        "asr_device_requested": settings.voicebot_asr_device,
+        "asr_compute_requested": settings.voicebot_asr_compute_type,
+        "asr_device_resolved": resolved_device,
+        "asr_compute_resolved": resolved_compute,
+        "vad_provider": vad_name,
+        "silence_ms": silence,
+        "max_utterance_s": max_utt,
+        "min_speech_ms": min_speech,
+        "mic_device": device,
+        "block_frames": block,
+    }
+    return settings, mic, speaker, asr, vad, llm, tts, policy, privacy, meta
+
+
+def _print_devices() -> int:
+    from voicebot.audio import list_input_devices
+
+    devices = list_input_devices()
+    if not devices:
+        print("No input devices found.")
+        return 1
+    print("Input devices:")
+    for row in devices:
+        print(
+            f"  [{row['index']}] {row['name']} "
+            f"({row['hostapi']}, ch={row['channels']}, "
+            f"default_sr={row['default_samplerate']:.0f})"
+        )
+    return 0
+
+
+def _run_mic_dry_run(meta: dict, settings) -> int:
+    print("Avalin local client - microphone dry-run (no capture, no model download)")
+    print(f"  response_mode={settings.voicebot_response_mode.value}")
+    print(f"  wake_names={settings.wake_names}")
+    print(f"  store_raw_audio={settings.voicebot_store_raw_audio}")
+    print(f"  store_transcripts={settings.voicebot_store_transcripts}")
+    print(f"  delete_buffers_after_asr={settings.voicebot_delete_buffers_after_asr}")
+    print(f"  asr_model={meta['asr_model']}")
+    print(f"  asr_language={meta['asr_language']}")
+    print(
+        f"  asr_device={meta['asr_device_requested']} -> {meta['asr_device_resolved']} "
+        f"({meta['asr_compute_requested']} -> {meta['asr_compute_resolved']})"
+    )
+    print(f"  vad={meta['vad_provider']} silence_ms={meta['silence_ms']}")
+    print(f"  max_utterance_s={meta['max_utterance_s']} min_speech_ms={meta['min_speech_ms']}")
+    print(f"  mic_device={meta['mic_device']!r} block_frames={meta['block_frames']}")
+    print("Dry-run OK.")
+    return 0
+
+
+def _run_mic_session(
+    *,
+    settings,
+    mic,
+    speaker,
+    asr,
+    vad,
+    llm,
+    tts,
+    policy,
+    privacy,
+    meta: dict,
+) -> int:
+    from voicebot.audio.local_loop import LocalMicConfig, LocalMicSession
+
+    print("Avalin local client - microphone mode")
+    print(f"  response_mode={settings.voicebot_response_mode.value}")
+    print(f"  wake_names={settings.wake_names}")
+    print(f"  asr_model={meta['asr_model']}")
+    print(
+        f"  asr_device={meta['asr_device_requested']} -> resolved "
+        f"{meta['asr_device_resolved']}/{meta['asr_compute_resolved']}"
+    )
+    print(f"  vad={meta['vad_provider']} silence_ms={meta['silence_ms']}")
+    print(f"  store_raw_audio={settings.voicebot_store_raw_audio} "
+          f"store_transcripts={settings.voicebot_store_transcripts}")
+    print("Loading VAD + ASR (first run may download models)...")
+
+    vad.load()
+    asr.load()
+    llm.load()
+    tts.load()
+    speaker.start()
+
+    if hasattr(asr, "resolved_device") and asr.resolved_device:
+        print(f"  ASR loaded on {asr.resolved_device} ({asr.resolved_compute_type})")
+
     def on_audio(chunk) -> None:
         if chunk.pcm16_mono:
             speaker.play(chunk.pcm16_mono, chunk.sample_rate)
 
-    pipeline = VoicePipeline(
+    session = LocalMicSession(
+        microphone=mic,
+        vad=vad,
         asr=asr,
+        policy=policy,
         llm=llm,
         tts=tts,
-        policy=policy,
         privacy=privacy,
+        config=LocalMicConfig(
+            input_sample_rate=settings.voicebot_input_sample_rate,
+            asr_sample_rate=settings.voicebot_asr_sample_rate,
+            block_frames=meta["block_frames"],
+            max_utterance_s=meta["max_utterance_s"],
+            min_speech_ms=meta["min_speech_ms"],
+        ),
         on_audio=on_audio,
     )
-    return settings, mic, speaker, pipeline
+
+    def _handle_sigint(signum, frame) -> None:  # noqa: ARG001
+        print("\nStopping Avalin...")
+        session.request_stop()
+
+    previous = signal.signal(signal.SIGINT, _handle_sigint)
+    print("Avalin is listening. Say \"Avalin, ...\" to get a reply. Ctrl+C to stop.")
+    try:
+        session.run()
+    finally:
+        signal.signal(signal.SIGINT, previous)
+        speaker.stop()
+        tts.unload()
+        llm.unload()
+        asr.unload()
+        vad.unload()
+        mic.stop()
+    print("Stopped.")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -109,7 +274,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--stub",
         action="store_true",
-        help="Use echo/tone stubs (no GPU models) for smoke testing",
+        help="Use stub ASR/VAD/LLM/TTS (no model downloads)",
     )
     parser.add_argument(
         "--text",
@@ -117,48 +282,151 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Bypass microphone: inject a transcript and speak the reply",
     )
+    parser.add_argument(
+        "--mic",
+        action="store_true",
+        help="Capture microphone audio, run Silero VAD + faster-whisper",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="With --mic: print resolved config and exit (no mic, no downloads)",
+    )
+    parser.add_argument(
+        "--list-devices",
+        action="store_true",
+        help="List available microphone input devices and exit",
+    )
+    parser.add_argument(
+        "--device",
+        type=str,
+        default=None,
+        help="Input device index or name (see --list-devices)",
+    )
+    parser.add_argument(
+        "--asr-model",
+        type=str,
+        default=None,
+        help="faster-whisper model id (default: distil-large-v3)",
+    )
+    parser.add_argument(
+        "--language",
+        type=str,
+        default=None,
+        help="ASR language code, or 'auto' for detection",
+    )
+    parser.add_argument(
+        "--silence-ms",
+        type=int,
+        default=None,
+        help="Silence duration (ms) before a speech turn ends",
+    )
+    parser.add_argument(
+        "--max-utterance",
+        type=float,
+        default=None,
+        dest="max_utterance_s",
+        help="Maximum utterance duration in seconds",
+    )
     args = parser.parse_args(argv)
 
-    settings, mic, speaker, pipeline = build_pipeline(stub=args.stub or args.text is not None)
-
-    print("Avalin local client")
-    print(f"  mode={settings.voicebot_response_mode.value}")
-    print(f"  wake_names={settings.wake_names}")
-    print(f"  store_raw_audio={settings.voicebot_store_raw_audio}")
-    print(f"  store_transcripts={settings.voicebot_store_transcripts}")
-
-    pipeline.asr.load()
-    pipeline.llm.load()
-    pipeline.tts.load()
-    speaker.start()
-
     try:
-        if args.text is not None:
-            from voicebot.conversation.events import SpeakerRef, Transcript
+        if args.list_devices:
+            return _print_devices()
 
-            transcript = Transcript(
-                utterance_id="local-text",
-                speaker=SpeakerRef(user_id="local", display_name="You", source="local_mic"),
-                text=args.text,
+        if args.mic:
+            stack = build_local_stack(
+                stub_asr=args.stub,
+                stub_llm_tts=True,  # mic milestone: real ASR/VAD, stub LLM/TTS
+                asr_model=args.asr_model,
+                asr_language=args.language,
+                mic_device=_parse_device(args.device),
+                silence_ms=args.silence_ms,
+                max_utterance_s=args.max_utterance_s,
             )
-            result = pipeline.handle_transcript_sync(transcript)
-            if result is None:
-                print("No response (wake-name / policy gated). Try: --text \"Avalin, hello\"")
-            else:
-                print("Played response.")
-            return 0
+            settings, mic, speaker, asr, vad, llm, tts, policy, privacy, meta = stack
+            if args.dry_run:
+                return _run_mic_dry_run(meta, settings)
+            return _run_mic_session(
+                settings=settings,
+                mic=mic,
+                speaker=speaker,
+                asr=asr,
+                vad=vad,
+                llm=llm,
+                tts=tts,
+                policy=policy,
+                privacy=privacy,
+                meta=meta,
+            )
 
-        print(
-            "Microphone loop is scaffolded but full VAD turn-taking is milestone 1.\n"
-            "For now use: python -m apps.local_client.main --text \"Avalin, hello\" --stub"
+        # Text / stub path (policy + stub LLM/TTS)
+        stack = build_local_stack(
+            stub_asr=True,
+            stub_llm_tts=True,
+            asr_model=args.asr_model,
+            asr_language=args.language,
+            mic_device=_parse_device(args.device),
+            silence_ms=args.silence_ms,
+            max_utterance_s=args.max_utterance_s,
         )
+        settings, mic, speaker, asr, vad, llm, tts, policy, privacy, meta = stack
+
+        print("Avalin local client")
+        print(f"  mode={settings.voicebot_response_mode.value}")
+        print(f"  wake_names={settings.wake_names}")
+        print(f"  store_raw_audio={settings.voicebot_store_raw_audio}")
+        print(f"  store_transcripts={settings.voicebot_store_transcripts}")
+
+        asr.load()
+        llm.load()
+        tts.load()
+        speaker.start()
+
+        try:
+            if args.text is not None:
+                from voicebot.conversation.events import ChatMessage, SpeakerRef, Transcript
+                from voicebot.conversation.policy import DecisionAction
+
+                transcript = Transcript(
+                    utterance_id="local-text",
+                    speaker=SpeakerRef(user_id="local", display_name="You", source="local_mic"),
+                    text=args.text,
+                )
+                decision = policy.decide(transcript)
+                if decision.action is not DecisionAction.RESPOND:
+                    print("No response (wake-name / policy gated). Try: --text \"Avalin, hello\"")
+                    return 0
+                history = [
+                    ChatMessage(
+                        role="user",
+                        content=decision.cleaned_text,
+                        speaker_id="local",
+                    )
+                ]
+                reply = llm.chat(history)
+                audio = tts.synthesize(reply)
+                if audio.pcm16_mono:
+                    speaker.play(audio.pcm16_mono, audio.sample_rate)
+                print("Played response.")
+                return 0
+
+            print(
+                "Use --mic for live capture, or:\n"
+                '  python -m apps.local_client.main --stub --text "Avalin, hello"\n'
+                "  python -m apps.local_client.main --mic --dry-run"
+            )
+            return 0
+        finally:
+            speaker.stop()
+            tts.unload()
+            llm.unload()
+            asr.unload()
+            vad.unload()
+            mic.stop()
+    except KeyboardInterrupt:
+        print("\nStopped.")
         return 0
-    finally:
-        speaker.stop()
-        pipeline.tts.unload()
-        pipeline.llm.unload()
-        pipeline.asr.unload()
-        mic.stop()
 
 
 if __name__ == "__main__":

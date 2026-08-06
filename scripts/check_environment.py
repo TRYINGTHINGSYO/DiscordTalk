@@ -69,25 +69,57 @@ def check_ollama() -> bool:
 
 
 def check_cuda() -> None:
+    try:
+        from voicebot.asr.device import cuda_device_count, resolve_asr_device
+
+        count = cuda_device_count()
+        device, compute = resolve_asr_device(
+            os.environ.get("VOICEBOT_ASR_DEVICE", "cuda"),
+            os.environ.get("VOICEBOT_ASR_COMPUTE_TYPE", "float16"),
+            cuda_count=count,
+        )
+        if count > 0:
+            _ok(f"CUDA devices for ASR: {count} (resolved {device}/{compute})")
+        else:
+            _warn(f"No CUDA for ASR - will use {device}/{compute}")
+    except Exception as exc:
+        _warn(f"ASR device probe failed ({exc})")
+
     if _has_module("torch"):
         import torch
 
         if torch.cuda.is_available():
-            _ok(f"CUDA available - {torch.cuda.get_device_name(0)}")
+            _ok(f"torch CUDA available - {torch.cuda.get_device_name(0)}")
         else:
-            _warn("torch installed but CUDA not available")
+            _warn("torch installed but CUDA not available (Silero still works on CPU)")
     else:
-        _warn("torch not installed (needed for Silero VAD / some TTS paths)")
+        _warn("torch not installed (needed for Silero VAD). pip install -e \".[local]\"")
+
+
+def check_portaudio() -> None:
+    if not _has_module("sounddevice"):
+        _warn("sounddevice not installed")
+        return
+    try:
+        import sounddevice as sd
+
+        devices = sd.query_devices()
+        inputs = [d for d in devices if int(d.get("max_input_channels", 0)) > 0]
+        _ok(f"sounddevice/PortAudio OK ({len(inputs)} input device(s))")
+    except Exception as exc:
+        _warn(f"sounddevice/PortAudio probe failed ({exc})")
 
 
 def check_optional_stack() -> None:
     modules = {
         "faster_whisper": "ASR (faster-whisper)",
+        "torch": "Silero VAD (torch)",
         "discord": "Discord bot",
         "nacl": "PyNaCl (Discord voice)",
         "sounddevice": "Local mic/speakers",
         "yaml": "Persona config",
         "pydantic": "Settings",
+        "ctranslate2": "CTranslate2 (faster-whisper backend)",
     }
     for mod, label in modules.items():
         if _has_module(mod):
@@ -107,7 +139,7 @@ def check_privacy_defaults() -> bool:
 
     good = True
     if settings.voicebot_store_raw_audio:
-        _fail("VOICEBOT_STORE_RAW_AUDIO is true — privacy default violated")
+        _fail("VOICEBOT_STORE_RAW_AUDIO is true - privacy default violated")
         good = False
     else:
         _ok("Raw audio storage disabled")
@@ -116,6 +148,11 @@ def check_privacy_defaults() -> bool:
         _warn("VOICEBOT_STORE_TRANSCRIPTS is true")
     else:
         _ok("Transcript storage disabled")
+
+    if not settings.voicebot_delete_buffers_after_asr:
+        _warn("VOICEBOT_DELETE_BUFFERS_AFTER_ASR is false")
+    else:
+        _ok("Buffers deleted after ASR")
 
     if settings.voicebot_response_mode.value != "wake_name":
         _warn(f"Response mode is {settings.voicebot_response_mode.value} (default is wake_name)")
@@ -137,6 +174,8 @@ def check_paths() -> None:
         ".env.example",
         "apps/local_client/main.py",
         "apps/discord_bot/main.py",
+        "src/voicebot/audio/local_loop.py",
+        "src/voicebot/asr/device.py",
     ):
         path = ROOT / rel
         if path.exists():
@@ -156,6 +195,7 @@ def main(argv: list[str] | None = None) -> int:
     ok = check_python()
     print("\nToolchain")
     check_ffmpeg()
+    check_portaudio()
     check_ollama()
     check_cuda()
 

@@ -1,9 +1,11 @@
-"""Stub / placeholder faster-whisper ASR (install optional `asr` extras to wire real backend)."""
+"""faster-whisper ASR provider with lazy load and CUDA/CPU fallback."""
 
 from __future__ import annotations
 
 from voicebot.asr.base import ASRConfig, ASRProvider, register_asr
-from voicebot.conversation.events import AudioUtterance, Transcript
+from voicebot.asr.device import resolve_asr_device
+from voicebot.audio.io import pcm16_bytes_to_f32
+from voicebot.conversation.events import AudioUtterance, Transcript, TranscriptSegment
 
 
 class FasterWhisperASR(ASRProvider):
@@ -12,30 +14,88 @@ class FasterWhisperASR(ASRProvider):
     def __init__(self, config: ASRConfig) -> None:
         self.config = config
         self._model = None
+        self.resolved_device: str | None = None
+        self.resolved_compute_type: str | None = None
 
     def load(self) -> None:
+        if self._model is not None:
+            return
         try:
             from faster_whisper import WhisperModel  # type: ignore
         except ImportError as exc:
             raise ImportError(
                 "faster-whisper is not installed. "
-                "Install with: pip install -e \".[asr]\""
+                'Install with: pip install -e ".[asr]"'
             ) from exc
+
+        device, compute_type = resolve_asr_device(self.config.device, self.config.compute_type)
+        self.resolved_device = device
+        self.resolved_compute_type = compute_type
         self._model = WhisperModel(
             self.config.model,
-            device=self.config.device,
-            compute_type=self.config.compute_type,
+            device=device,
+            compute_type=compute_type,
         )
 
     def unload(self) -> None:
         self._model = None
 
-    def transcribe(self, utterance: AudioUtterance) -> Transcript:
+    def _ensure_loaded(self) -> None:
         if self._model is None:
-            raise RuntimeError("ASR model not loaded. Call load() first.")
-        # Real wiring converts pcm16 → float32 numpy and calls model.transcribe.
-        raise NotImplementedError(
-            "Wire pcm16 decoding + WhisperModel.transcribe in milestone 1–2."
+            self.load()
+
+    def transcribe(self, utterance: AudioUtterance) -> Transcript:
+        self._ensure_loaded()
+        assert self._model is not None
+
+        audio = pcm16_bytes_to_f32(utterance.pcm16_mono)
+        if audio.size == 0:
+            return Transcript(
+                utterance_id=utterance.utterance_id,
+                speaker=utterance.speaker,
+                text="",
+                language=self.config.resolved_language(),
+                duration_s=0.0,
+                segments=[],
+            )
+
+        language = self.config.resolved_language()
+        segments_iter, info = self._model.transcribe(
+            audio,
+            language=language,
+            vad_filter=False,
+            beam_size=1,
+        )
+
+        segments: list[TranscriptSegment] = []
+        parts: list[str] = []
+        for segment in segments_iter:
+            text = (segment.text or "").strip()
+            segments.append(
+                TranscriptSegment(
+                    start=float(segment.start),
+                    end=float(segment.end),
+                    text=text,
+                )
+            )
+            if text:
+                parts.append(text)
+
+        text = " ".join(parts).strip()
+        duration = float(getattr(info, "duration", None) or utterance.duration_s)
+        lang = getattr(info, "language", None) or language
+        lang_prob = getattr(info, "language_probability", None)
+        confidence = float(lang_prob) if lang_prob is not None else None
+
+        return Transcript(
+            utterance_id=utterance.utterance_id,
+            speaker=utterance.speaker,
+            text=text,
+            language=lang,
+            language_probability=float(lang_prob) if lang_prob is not None else None,
+            confidence=confidence,
+            duration_s=duration,
+            segments=segments,
         )
 
     def healthcheck(self) -> bool:
@@ -59,13 +119,22 @@ class EchoStubASR(ASRProvider):
 
     def transcribe(self, utterance: AudioUtterance) -> Transcript:
         seconds = utterance.duration_s
-        text = f"[stub transcript {seconds:.2f}s from {utterance.speaker.display_name or utterance.speaker.user_id}]"
+        if not utterance.pcm16_mono:
+            text = ""
+        else:
+            text = (
+                f"[stub transcript {seconds:.2f}s from "
+                f"{utterance.speaker.display_name or utterance.speaker.user_id}]"
+            )
         return Transcript(
             utterance_id=utterance.utterance_id,
             speaker=utterance.speaker,
             text=text,
-            language=self.config.language,
+            language=self.config.resolved_language() or "en",
+            language_probability=1.0,
             confidence=1.0,
+            duration_s=seconds,
+            segments=[],
         )
 
     def healthcheck(self) -> bool:

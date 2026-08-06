@@ -88,9 +88,8 @@ class VoicePipeline:
                 break
             try:
                 transcript = self.asr.transcribe(utterance)
-                if self.privacy.delete_buffers_after_asr:
-                    # Drop references promptly; callers should not retain pcm.
-                    utterance.pcm16_mono = b""
+                if self.privacy.delete_buffers_after_asr or not self.privacy.store_raw_audio:
+                    utterance.clear_audio()
                 if not self.privacy.store_transcripts:
                     # Transcript exists only in-memory for the active turn.
                     pass

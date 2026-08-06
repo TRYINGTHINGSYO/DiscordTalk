@@ -5,6 +5,7 @@ from voicebot.conversation.events import (
     PipelineEvent,
     SpeakerRef,
     Transcript,
+    TranscriptSegment,
 )
 from voicebot.conversation.policy import (
     DecisionAction,
@@ -24,6 +25,7 @@ __all__ = [
     "ResponsePolicy",
     "SpeakerRef",
     "Transcript",
+    "TranscriptSegment",
     "mentions_wake_name",
     "strip_wake_name",
 ]

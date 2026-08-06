@@ -21,6 +21,7 @@ class VADConfig:
     silence_ms: int = 700
     speech_pad_ms: int = 120
     threshold: float = 0.5
+    min_speech_ms: int = 250
 
 
 @dataclass(slots=True)
@@ -28,6 +29,8 @@ class VADResult:
     state: VADState
     speech_probability: float
     turn_complete: bool = False
+    speech_started: bool = False
+    discarded_short: bool = False
 
 
 class VADProvider(ABC):

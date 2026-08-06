@@ -14,8 +14,17 @@ class ASRConfig:
     model: str
     device: str = "cuda"
     compute_type: str = "float16"
-    language: str = "en"
+    language: str | None = "en"
     sample_rate: int = 16_000
+
+    def resolved_language(self) -> str | None:
+        """Return Whisper language code, or None for automatic detection."""
+        if self.language is None:
+            return None
+        value = self.language.strip().lower()
+        if value in ("", "auto", "detect", "none"):
+            return None
+        return value
 
 
 class ASRProvider(ABC):

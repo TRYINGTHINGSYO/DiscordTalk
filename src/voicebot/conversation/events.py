@@ -48,7 +48,20 @@ class AudioUtterance:
 
     @property
     def duration_s(self) -> float:
+        if self.sample_rate > 0 and self.pcm16_mono:
+            return len(self.pcm16_mono) / 2 / float(self.sample_rate)
         return max(0.0, self.ended_at - self.started_at)
+
+    def clear_audio(self) -> None:
+        """Drop PCM immediately (privacy: no retained recordings)."""
+        self.pcm16_mono = b""
+
+
+@dataclass(slots=True)
+class TranscriptSegment:
+    start: float
+    end: float
+    text: str
 
 
 @dataclass(slots=True)
@@ -57,7 +70,10 @@ class Transcript:
     speaker: SpeakerRef
     text: str
     language: str | None = None
+    language_probability: float | None = None
     confidence: float | None = None
+    duration_s: float | None = None
+    segments: list[TranscriptSegment] = field(default_factory=list)
     created_at: float = field(default_factory=time)
 
 

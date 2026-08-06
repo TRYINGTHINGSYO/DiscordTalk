@@ -31,7 +31,11 @@ asr = [
 ]
 vad = [
   "torch>=2.2",
-  "torchaudio>=2.2",
+]
+# Local mic milestone: faster-whisper + Silero (torch)
+local = [
+  "faster-whisper>=1.0",
+  "torch>=2.2",
 ]
 tts-kokoro = [
   "kokoro>=0.7",
