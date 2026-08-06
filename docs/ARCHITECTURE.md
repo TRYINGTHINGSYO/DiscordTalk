@@ -1,20 +1,35 @@
-# Avalin Architecture
+# DiscordTalk Architecture
 
-Avalin is a **local-first** voice assistant with two frontends sharing one pipeline:
+DiscordTalk is a **framework** for local voice assistants and voice-platform bots.
 
-1. **Local voice chatbot** — microphone → ASR → LLM → TTS → speakers  
-2. **Discord voice bot** — per-user Discord audio → same pipeline → Discord playback  
+- **Product / repo:** DiscordTalk  
+- **Package:** `discordtalk`  
+- **Default persona:** Avalin (`config/persona.yaml`) — swap freely without renaming the framework  
 
-This repository started as an architecture scaffold. **Milestone 1 (local mic → VAD → ASR) is implemented.** Discord receive is still placeholder-only.
+Two frontends share one pipeline today:
 
-## Pipeline
+1. **Local voice client** — microphone → ASR → LLM → TTS → speakers  
+2. **Discord voice bot** — per-user Discord audio → same pipeline → Discord playback (adapter scaffolded)
+
+## Framework layers
+
+```text
+DiscordTalk
+├── Core            conversation engine, events, policy, pipeline, privacy, plugins
+├── Voice           capture, resampling, turn collection, local listen loop
+├── Providers       ASR / LLM / TTS / VAD backends
+├── Adapters        Discord, terminal (future: Twitch, VRChat, TeamSpeak, …)
+└── Plugins         extension registry (memory, tools, … — not shipped yet)
+```
+
+## Pipeline (local, milestone 1)
 
 ```text
 Microphone (sounddevice, mono PCM16 @ 48 kHz)
         ↓
 Resample → 16 kHz float32
         ↓
-Silero VAD (per turn; silence / min-speech / max-utterance)
+Silero VAD (silence / min-speech / max-utterance)
         ↓
 In-memory PCM buffer (never written to disk)
         ↓
@@ -22,9 +37,9 @@ faster-whisper transcription
         ↓
 Clear audio buffer immediately
         ↓
-Wake-name policy
+Wake-name policy (default persona: Avalin)
         ↓
-LLM → TTS  (stub in mic mode for now; real providers next)
+LLM → TTS  (stub in mic mode for now)
         ↓
 Local speakers
 ```
@@ -33,18 +48,15 @@ Local speakers
 
 | Path | Role |
 |------|------|
-| `apps/local_client/` | Local mic/speaker entry point (`--mic`, `--list-devices`, `--dry-run`) |
-| `apps/discord_bot/` | Discord bot entry point (scaffold) |
-| `src/voicebot/audio/` | Resample, turn collector, mic loop, sounddevice I/O |
-| `src/voicebot/vad/` | VAD providers (`silero`, `energy_stub`) |
-| `src/voicebot/asr/` | ASR providers (`faster_whisper`, `echo_stub`) + CUDA/CPU resolve |
-| `src/voicebot/llm/` | LLM provider interface (Ollama / llama.cpp) |
-| `src/voicebot/tts/` | TTS provider interface (Kokoro / Qwen) |
-| `src/voicebot/conversation/` | Events + wake-name policy |
-| `src/voicebot/discord/` | Discord adapter + receive watchdog |
-| `src/voicebot/privacy/` | Consent, storage policy, self-hearing guard |
-| `src/voicebot/pipeline/` | Bounded ASR/LLM/TTS worker queues |
-| `config/persona.yaml` | Name, wake words, system prompt |
+| `apps/local_client/` | Desktop mic entry (`--mic`, `--list-devices`, `--dry-run`) |
+| `apps/discord_bot/` | Discord bot entry (scaffold) |
+| `src/discordtalk/core/` | Config, conversation, pipeline, privacy |
+| `src/discordtalk/voice/` | Resample, turn collector, mic loop, sounddevice I/O |
+| `src/discordtalk/providers/` | `asr`, `llm`, `tts`, `vad` |
+| `src/discordtalk/adapters/` | `discord`, `terminal` |
+| `src/discordtalk/plugins/` | `Plugin` ABC + registry |
+| `config/persona.yaml` | Default Avalin persona |
+| `config/prompts.yaml` | Reserved prompt fragments |
 | `scripts/check_environment.py` | Host prerequisite checker |
 
 ## Design rules
@@ -54,55 +66,52 @@ Local speakers
 - Capture mono PCM via `sounddevice`
 - Resample 48 kHz → 16 kHz for VAD/ASR
 - One in-memory turn buffer; deleted after transcription
-- Reject turns shorter than `VOICEBOT_VAD_MIN_SPEECH_MS`
-- Force-end turns at `VOICEBOT_MAX_UTTERANCE_S`
-
-### Per-user audio (Discord later)
-
-Never mix Discord speakers into one track before transcription. Each `user_id` gets its own buffer + VAD state.
+- Reject turns shorter than `DISCORDTALK_VAD_MIN_SPEECH_MS`
+- Force-end turns at `DISCORDTALK_MAX_UTTERANCE_S`
 
 ### Wake-name by default
 
-`VOICEBOT_RESPONSE_MODE=wake_name` - Avalin only answers when addressed ("Avalin, ..."). Other modes: `manual`, `conversation`, `always` (testing only).
+`DISCORDTALK_RESPONSE_MODE=wake_name` — the persona only answers when addressed ("Avalin, ..."). Modes: `manual`, `wake_name`, `conversation`, `always` (testing only).
 
 ### Privacy-first
-
-Defaults:
 
 - Raw audio storage: **off**
 - Transcript logging: **off**
 - Auto-activation: **off**
-- Channel allowlist: **required** for Discord join
-- Activation announcement: **required**
+- Channel allowlist required for Discord join
+- Activation announcement required
 - Temporary buffers deleted after ASR
 
-### Self-hearing
+### Plugins
 
-Ignore the bot's own user id, mark playback state, optionally suppress early echo, and cancel TTS on intentional user interrupt.
+```python
+from discordtalk.plugins import Plugin, register_plugin, PluginManager
 
-### GPU budgeting
+class MyPlugin(Plugin):
+    name = "example"
+    async def run(self, **kwargs):
+        ...
+```
 
-- ASR: CUDA `float16` when available, else CPU `int8`
-- VAD (Silero): CPU via torch is fine
-- One worker each for ASR, LLM, and TTS with bounded queues (full pipeline workers next)
+No stock plugins yet — registry only.
 
 ## Discord isolation
 
-`discord-ext-voice-recv` is experimental. All receive logic sits behind `DiscordVoiceGateway` with a `VoiceRecvWatchdog` for stalled sinks and reconnect. **Not started yet.**
+`discord-ext-voice-recv` stays behind `DiscordVoiceGateway` with a receive watchdog. **Receive not started yet.**
 
 ## Implementation milestones
 
-1. Local microphone → Silero VAD → faster-whisper transcription **(done)**
+1. Local microphone → Silero VAD → faster-whisper (**done**)
 2. Transcription → Ollama response
-3. Ollama response → local TTS playback
+3. Ollama → local TTS playback
 4. Discord joins and plays a test sound
 5. Discord receives one user's audio
 6. Per-user VAD and transcription on Discord
-7. Wake-name response policy in live Discord path
+7. Wake-name policy in live Discord path
 8. Streamed Discord TTS
 9. Interruptions, consent commands, recovery, server settings
 
-## Latency target (first usable version)
+## Latency target
 
 | Stage | Budget |
 |-------|--------|
@@ -111,5 +120,3 @@ Ignore the bot's own user id, mark playback state, optionally suppress early ech
 | LLM first sentence | 0.5-1.5 s |
 | TTS first audio | 0.2-0.8 s |
 | **Perceived response** | **~1.4-4.0 s** |
-
-Stream LLM and TTS so the first sentence can play while later sentences generate.

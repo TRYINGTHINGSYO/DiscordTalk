@@ -56,7 +56,7 @@ def check_ollama() -> bool:
     except ImportError:
         _warn("httpx not installed - skip Ollama probe (pip install -e .)")
         return False
-    base = os.environ.get("VOICEBOT_LLM_BASE_URL", "http://127.0.0.1:11434")
+    base = os.environ.get("DISCORDTALK_LLM_BASE_URL", "http://127.0.0.1:11434")
     try:
         response = httpx.get(f"{base.rstrip('/')}/api/tags", timeout=2.0)
         if response.status_code == 200:
@@ -70,12 +70,12 @@ def check_ollama() -> bool:
 
 def check_cuda() -> None:
     try:
-        from voicebot.asr.device import cuda_device_count, resolve_asr_device
+        from discordtalk.providers.asr.device import cuda_device_count, resolve_asr_device
 
         count = cuda_device_count()
         device, compute = resolve_asr_device(
-            os.environ.get("VOICEBOT_ASR_DEVICE", "cuda"),
-            os.environ.get("VOICEBOT_ASR_COMPUTE_TYPE", "float16"),
+            os.environ.get("DISCORDTALK_ASR_DEVICE", "cuda"),
+            os.environ.get("DISCORDTALK_ASR_COMPUTE_TYPE", "float16"),
             cuda_count=count,
         )
         if count > 0:
@@ -130,7 +130,7 @@ def check_optional_stack() -> None:
 
 def check_privacy_defaults() -> bool:
     try:
-        from voicebot.config import get_settings
+        from discordtalk.core.config import get_settings
 
         settings = get_settings()
     except Exception as exc:
@@ -138,24 +138,24 @@ def check_privacy_defaults() -> bool:
         return False
 
     good = True
-    if settings.voicebot_store_raw_audio:
-        _fail("VOICEBOT_STORE_RAW_AUDIO is true - privacy default violated")
+    if settings.discordtalk_store_raw_audio:
+        _fail("DISCORDTALK_STORE_RAW_AUDIO is true - privacy default violated")
         good = False
     else:
         _ok("Raw audio storage disabled")
 
-    if settings.voicebot_store_transcripts:
-        _warn("VOICEBOT_STORE_TRANSCRIPTS is true")
+    if settings.discordtalk_store_transcripts:
+        _warn("DISCORDTALK_STORE_TRANSCRIPTS is true")
     else:
         _ok("Transcript storage disabled")
 
-    if not settings.voicebot_delete_buffers_after_asr:
-        _warn("VOICEBOT_DELETE_BUFFERS_AFTER_ASR is false")
+    if not settings.discordtalk_delete_buffers_after_asr:
+        _warn("DISCORDTALK_DELETE_BUFFERS_AFTER_ASR is false")
     else:
         _ok("Buffers deleted after ASR")
 
-    if settings.voicebot_response_mode.value != "wake_name":
-        _warn(f"Response mode is {settings.voicebot_response_mode.value} (default is wake_name)")
+    if settings.discordtalk_response_mode.value != "wake_name":
+        _warn(f"Response mode is {settings.discordtalk_response_mode.value} (default is wake_name)")
     else:
         _ok("Wake-name response mode")
 
@@ -170,12 +170,15 @@ def check_privacy_defaults() -> bool:
 def check_paths() -> None:
     for rel in (
         "config/persona.yaml",
+        "config/prompts.yaml",
         "docs/ARCHITECTURE.md",
         ".env.example",
         "apps/local_client/main.py",
         "apps/discord_bot/main.py",
-        "src/voicebot/audio/local_loop.py",
-        "src/voicebot/asr/device.py",
+        "src/discordtalk/voice/local_loop.py",
+        "src/discordtalk/providers/asr/device.py",
+        "src/discordtalk/plugins/base.py",
+        "src/discordtalk/adapters/terminal/__init__.py",
     ):
         path = ROOT / rel
         if path.exists():
@@ -185,10 +188,10 @@ def check_paths() -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Avalin environment checker")
+    parser = argparse.ArgumentParser(description="DiscordTalk environment checker")
     parser.parse_args(argv)
 
-    print("Avalin environment check")
+    print("DiscordTalk environment check")
     print(f"Project root: {ROOT}")
     print()
 

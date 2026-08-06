@@ -35,112 +35,112 @@ def build_local_stack(
     max_utterance_s: float | None = None,
     min_speech_ms: int | None = None,
 ):
-    from voicebot.asr import create_asr
-    from voicebot.asr.base import ASRConfig
-    from voicebot.asr.device import resolve_asr_device
-    from voicebot.audio import SoundDeviceMicrophone, SoundDeviceSpeaker
-    from voicebot.config import ensure_runtime_dirs, get_settings, load_persona
-    from voicebot.conversation.policy import ResponsePolicy
-    from voicebot.llm import create_llm
-    from voicebot.llm.base import LLMConfig
-    from voicebot.privacy import PrivacyPolicy
-    from voicebot.tts import create_tts
-    from voicebot.tts.base import TTSConfig
-    from voicebot.vad import create_vad
-    from voicebot.vad.base import VADConfig
+    from discordtalk.providers.asr import create_asr
+    from discordtalk.providers.asr.base import ASRConfig
+    from discordtalk.providers.asr.device import resolve_asr_device
+    from discordtalk.voice import SoundDeviceMicrophone, SoundDeviceSpeaker
+    from discordtalk.core.config import ensure_runtime_dirs, get_settings, load_persona
+    from discordtalk.core.conversation.policy import ResponsePolicy
+    from discordtalk.providers.llm import create_llm
+    from discordtalk.providers.llm.base import LLMConfig
+    from discordtalk.core.privacy import PrivacyPolicy
+    from discordtalk.providers.tts import create_tts
+    from discordtalk.providers.tts.base import TTSConfig
+    from discordtalk.providers.vad import create_vad
+    from discordtalk.providers.vad.base import VADConfig
 
     settings = get_settings()
     ensure_runtime_dirs(settings)
-    persona = load_persona(settings.voicebot_persona_path)
+    persona = load_persona(settings.discordtalk_persona_path)
 
-    model = asr_model or settings.voicebot_asr_model
-    language = asr_language if asr_language is not None else settings.voicebot_asr_language
-    device = mic_device if mic_device is not None else _parse_device(settings.voicebot_mic_device)
-    silence = silence_ms if silence_ms is not None else settings.voicebot_vad_silence_ms
-    max_utt = max_utterance_s if max_utterance_s is not None else settings.voicebot_max_utterance_s
-    min_speech = min_speech_ms if min_speech_ms is not None else settings.voicebot_vad_min_speech_ms
+    model = asr_model or settings.discordtalk_asr_model
+    language = asr_language if asr_language is not None else settings.discordtalk_asr_language
+    device = mic_device if mic_device is not None else _parse_device(settings.discordtalk_mic_device)
+    silence = silence_ms if silence_ms is not None else settings.discordtalk_vad_silence_ms
+    max_utt = max_utterance_s if max_utterance_s is not None else settings.discordtalk_max_utterance_s
+    min_speech = min_speech_ms if min_speech_ms is not None else settings.discordtalk_vad_min_speech_ms
 
-    asr_name = "echo_stub" if stub_asr else settings.voicebot_asr_provider
-    vad_name = "energy_stub" if stub_asr else settings.voicebot_vad_provider
-    llm_name = "echo_stub" if stub_llm_tts else settings.voicebot_llm_provider
-    tts_name = "tone_stub" if stub_llm_tts else settings.voicebot_tts_provider
+    asr_name = "echo_stub" if stub_asr else settings.discordtalk_asr_provider
+    vad_name = "energy_stub" if stub_asr else settings.discordtalk_vad_provider
+    llm_name = "echo_stub" if stub_llm_tts else settings.discordtalk_llm_provider
+    tts_name = "tone_stub" if stub_llm_tts else settings.discordtalk_tts_provider
 
     resolved_device, resolved_compute = resolve_asr_device(
-        settings.voicebot_asr_device,
-        settings.voicebot_asr_compute_type,
+        settings.discordtalk_asr_device,
+        settings.discordtalk_asr_compute_type,
     )
 
     asr = create_asr(
         asr_name,
         ASRConfig(
             model=model,
-            device=settings.voicebot_asr_device,
-            compute_type=settings.voicebot_asr_compute_type,
+            device=settings.discordtalk_asr_device,
+            compute_type=settings.discordtalk_asr_compute_type,
             language=language,
-            sample_rate=settings.voicebot_asr_sample_rate,
+            sample_rate=settings.discordtalk_asr_sample_rate,
         ),
     )
     vad = create_vad(
         vad_name,
         VADConfig(
-            sample_rate=settings.voicebot_asr_sample_rate,
+            sample_rate=settings.discordtalk_asr_sample_rate,
             silence_ms=silence,
-            speech_pad_ms=settings.voicebot_vad_speech_pad_ms,
-            threshold=settings.voicebot_vad_threshold,
+            speech_pad_ms=settings.discordtalk_vad_speech_pad_ms,
+            threshold=settings.discordtalk_vad_threshold,
             min_speech_ms=min_speech,
         ),
     )
     llm = create_llm(
         llm_name,
         LLMConfig(
-            base_url=settings.voicebot_llm_base_url,
-            model=settings.voicebot_llm_model,
-            temperature=settings.voicebot_llm_temperature,
-            max_tokens=settings.voicebot_llm_max_tokens,
+            base_url=settings.discordtalk_llm_base_url,
+            model=settings.discordtalk_llm_model,
+            temperature=settings.discordtalk_llm_temperature,
+            max_tokens=settings.discordtalk_llm_max_tokens,
             system_prompt=str(persona.get("system_prompt", "")).strip(),
         ),
     )
     tts = create_tts(
         tts_name,
         TTSConfig(
-            voice=settings.voicebot_tts_voice,
-            sample_rate=settings.voicebot_tts_sample_rate,
-            device=settings.voicebot_tts_device,
-            model=settings.voicebot_tts_provider,
+            voice=settings.discordtalk_tts_voice,
+            sample_rate=settings.discordtalk_tts_sample_rate,
+            device=settings.discordtalk_tts_device,
+            model=settings.discordtalk_tts_provider,
         ),
     )
 
     speaker = SoundDeviceSpeaker(
-        sample_rate=settings.voicebot_tts_sample_rate,
-        device=settings.voicebot_speaker_device,
+        sample_rate=settings.discordtalk_tts_sample_rate,
+        device=settings.discordtalk_speaker_device,
     )
     # 20 ms blocks at input rate
-    block = max(1, int(settings.voicebot_input_sample_rate * 0.02))
+    block = max(1, int(settings.discordtalk_input_sample_rate * 0.02))
     mic = SoundDeviceMicrophone(
-        sample_rate=settings.voicebot_input_sample_rate,
+        sample_rate=settings.discordtalk_input_sample_rate,
         device=device,
         block_size=block,
     )
 
     policy = ResponsePolicy(
-        mode=settings.voicebot_response_mode,
+        mode=settings.discordtalk_response_mode,
         wake_names=settings.wake_names or list(persona.get("wake_names", ["Avalin"])),
     )
     privacy = PrivacyPolicy(
-        store_raw_audio=settings.voicebot_store_raw_audio,
-        store_transcripts=settings.voicebot_store_transcripts,
-        delete_buffers_after_asr=settings.voicebot_delete_buffers_after_asr,
-        ignore_self_audio=settings.voicebot_ignore_self_audio,
-        require_activation_announcement=settings.voicebot_require_activation_announcement,
-        auto_activate=settings.voicebot_auto_activate,
+        store_raw_audio=settings.discordtalk_store_raw_audio,
+        store_transcripts=settings.discordtalk_store_transcripts,
+        delete_buffers_after_asr=settings.discordtalk_delete_buffers_after_asr,
+        ignore_self_audio=settings.discordtalk_ignore_self_audio,
+        require_activation_announcement=settings.discordtalk_require_activation_announcement,
+        auto_activate=settings.discordtalk_auto_activate,
         allowed_channel_ids=settings.allowed_channel_ids,
     )
 
     meta = {
         "asr_model": model,
         "asr_language": language,
-        "asr_device_requested": settings.voicebot_asr_device,
-        "asr_compute_requested": settings.voicebot_asr_compute_type,
+        "asr_device_requested": settings.discordtalk_asr_device,
+        "asr_compute_requested": settings.discordtalk_asr_compute_type,
         "asr_device_resolved": resolved_device,
         "asr_compute_resolved": resolved_compute,
         "vad_provider": vad_name,
@@ -154,7 +154,7 @@ def build_local_stack(
 
 
 def _print_devices() -> int:
-    from voicebot.audio import list_input_devices
+    from discordtalk.voice import list_input_devices
 
     devices = list_input_devices()
     if not devices:
@@ -171,12 +171,12 @@ def _print_devices() -> int:
 
 
 def _run_mic_dry_run(meta: dict, settings) -> int:
-    print("Avalin local client - microphone dry-run (no capture, no model download)")
-    print(f"  response_mode={settings.voicebot_response_mode.value}")
+    print("DiscordTalk local client - microphone dry-run (no capture, no model download)")
+    print(f"  response_mode={settings.discordtalk_response_mode.value}")
     print(f"  wake_names={settings.wake_names}")
-    print(f"  store_raw_audio={settings.voicebot_store_raw_audio}")
-    print(f"  store_transcripts={settings.voicebot_store_transcripts}")
-    print(f"  delete_buffers_after_asr={settings.voicebot_delete_buffers_after_asr}")
+    print(f"  store_raw_audio={settings.discordtalk_store_raw_audio}")
+    print(f"  store_transcripts={settings.discordtalk_store_transcripts}")
+    print(f"  delete_buffers_after_asr={settings.discordtalk_delete_buffers_after_asr}")
     print(f"  asr_model={meta['asr_model']}")
     print(f"  asr_language={meta['asr_language']}")
     print(
@@ -203,10 +203,10 @@ def _run_mic_session(
     privacy,
     meta: dict,
 ) -> int:
-    from voicebot.audio.local_loop import LocalMicConfig, LocalMicSession
+    from discordtalk.voice.local_loop import LocalMicConfig, LocalMicSession
 
-    print("Avalin local client - microphone mode")
-    print(f"  response_mode={settings.voicebot_response_mode.value}")
+    print("DiscordTalk local client - microphone mode")
+    print(f"  response_mode={settings.discordtalk_response_mode.value}")
     print(f"  wake_names={settings.wake_names}")
     print(f"  asr_model={meta['asr_model']}")
     print(
@@ -214,8 +214,8 @@ def _run_mic_session(
         f"{meta['asr_device_resolved']}/{meta['asr_compute_resolved']}"
     )
     print(f"  vad={meta['vad_provider']} silence_ms={meta['silence_ms']}")
-    print(f"  store_raw_audio={settings.voicebot_store_raw_audio} "
-          f"store_transcripts={settings.voicebot_store_transcripts}")
+    print(f"  store_raw_audio={settings.discordtalk_store_raw_audio} "
+          f"store_transcripts={settings.discordtalk_store_transcripts}")
     print("Loading VAD + ASR (first run may download models)...")
 
     vad.load()
@@ -240,8 +240,8 @@ def _run_mic_session(
         tts=tts,
         privacy=privacy,
         config=LocalMicConfig(
-            input_sample_rate=settings.voicebot_input_sample_rate,
-            asr_sample_rate=settings.voicebot_asr_sample_rate,
+            input_sample_rate=settings.discordtalk_input_sample_rate,
+            asr_sample_rate=settings.discordtalk_asr_sample_rate,
             block_frames=meta["block_frames"],
             max_utterance_s=meta["max_utterance_s"],
             min_speech_ms=meta["min_speech_ms"],
@@ -250,11 +250,11 @@ def _run_mic_session(
     )
 
     def _handle_sigint(signum, frame) -> None:  # noqa: ARG001
-        print("\nStopping Avalin...")
+        print("\nStopping DiscordTalk...")
         session.request_stop()
 
     previous = signal.signal(signal.SIGINT, _handle_sigint)
-    print("Avalin is listening. Say \"Avalin, ...\" to get a reply. Ctrl+C to stop.")
+    print("DiscordTalk is listening (persona: Avalin). Say \"Avalin, ...\" to get a reply. Ctrl+C to stop.")
     try:
         session.run()
     finally:
@@ -270,7 +270,7 @@ def _run_mic_session(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Avalin local voice chatbot")
+    parser = argparse.ArgumentParser(description="DiscordTalk local voice client (default persona: Avalin)")
     parser.add_argument(
         "--stub",
         action="store_true",
@@ -372,11 +372,11 @@ def main(argv: list[str] | None = None) -> int:
         )
         settings, mic, speaker, asr, vad, llm, tts, policy, privacy, meta = stack
 
-        print("Avalin local client")
-        print(f"  mode={settings.voicebot_response_mode.value}")
+        print("DiscordTalk local client")
+        print(f"  mode={settings.discordtalk_response_mode.value}")
         print(f"  wake_names={settings.wake_names}")
-        print(f"  store_raw_audio={settings.voicebot_store_raw_audio}")
-        print(f"  store_transcripts={settings.voicebot_store_transcripts}")
+        print(f"  store_raw_audio={settings.discordtalk_store_raw_audio}")
+        print(f"  store_transcripts={settings.discordtalk_store_transcripts}")
 
         asr.load()
         llm.load()
@@ -385,8 +385,8 @@ def main(argv: list[str] | None = None) -> int:
 
         try:
             if args.text is not None:
-                from voicebot.conversation.events import ChatMessage, SpeakerRef, Transcript
-                from voicebot.conversation.policy import DecisionAction
+                from discordtalk.core.conversation.events import ChatMessage, SpeakerRef, Transcript
+                from discordtalk.core.conversation.policy import DecisionAction
 
                 transcript = Transcript(
                     utterance_id="local-text",

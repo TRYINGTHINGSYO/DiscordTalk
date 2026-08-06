@@ -1,6 +1,6 @@
 # Tool research notes
 
-Reference notes for Avalin’s recommended stack. Prefer the linked upstream docs when versions change.
+Reference notes for DiscordTalk's recommended stack (default persona: Avalin). Prefer upstream docs when versions change.
 
 ## Discord audio
 
@@ -13,7 +13,7 @@ Reference notes for Avalin’s recommended stack. Prefer the linked upstream doc
 
 - **Silero VAD** — small, CPU-fast, 8/16 kHz, speech vs silence/noise.
 - One VAD state machine per Discord user.
-- Finalize a turn after ~500–900 ms silence (`VOICEBOT_VAD_SILENCE_MS=700` default).
+- Finalize a turn after ~500–900 ms silence (`DISCORDTALK_VAD_SILENCE_MS=700` default).
 - Upstream: https://github.com/snakers4/silero-vad
 
 ## ASR
@@ -24,9 +24,9 @@ Primary:
 - RTX 5070 Ti (16 GB) starting point:
 
 ```env
-VOICEBOT_ASR_MODEL=distil-large-v3
-VOICEBOT_ASR_DEVICE=cuda
-VOICEBOT_ASR_COMPUTE_TYPE=float16
+DISCORDTALK_ASR_MODEL=distil-large-v3
+DISCORDTALK_ASR_DEVICE=cuda
+DISCORDTALK_ASR_COMPUTE_TYPE=float16
 ```
 
 Later benchmarks:
@@ -44,9 +44,9 @@ Upstream: https://github.com/SYSTRAN/faster-whisper
 Primary: **Ollama** REST API (`qwen3:8b` default) for easy model swaps.
 
 ```env
-VOICEBOT_LLM_BASE_URL=http://127.0.0.1:11434
-VOICEBOT_LLM_MODEL=qwen3:8b
-VOICEBOT_LLM_PROVIDER=ollama
+DISCORDTALK_LLM_BASE_URL=http://127.0.0.1:11434
+DISCORDTALK_LLM_MODEL=qwen3:8b
+DISCORDTALK_LLM_PROVIDER=ollama
 ```
 
 Swap via `LLMProvider`:
@@ -73,7 +73,7 @@ Rule: prove Discord playback + sentence streaming + interrupts on a fast voice b
 | Mode | Behavior |
 |------|----------|
 | `manual` | Slash-command gated |
-| `wake_name` | Respond when “Avalin” is addressed (**default**) |
+| `wake_name` | Respond when the persona (default **Avalin**) is addressed |
 | `conversation` | Stay active after opt-in |
 | `always` | Testing only |
 

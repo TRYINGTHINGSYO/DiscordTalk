@@ -1,4 +1,4 @@
-# Avalin persona and voice-response behavior
+# Default DiscordTalk persona (fully customizable — swap name/prompt without renaming the framework).
 name: Avalin
 wake_names:
   - Avalin

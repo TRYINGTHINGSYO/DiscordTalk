@@ -16,16 +16,16 @@ if str(ROOT) not in sys.path:
 
 
 def build_bot_context():
-    from voicebot.config import ensure_runtime_dirs, get_settings, load_persona
-    from voicebot.conversation.policy import ResponsePolicy
-    from voicebot.discord import PLANNED_COMMANDS, DiscordAdapter, PlaceholderGateway
-    from voicebot.privacy import ConsentState, PrivacyPolicy, SelfHearingGuard
+    from discordtalk.core.config import ensure_runtime_dirs, get_settings, load_persona
+    from discordtalk.core.conversation.policy import ResponsePolicy
+    from discordtalk.adapters.discord import PLANNED_COMMANDS, DiscordAdapter, PlaceholderGateway
+    from discordtalk.core.privacy import ConsentState, PrivacyPolicy, SelfHearingGuard
 
     settings = get_settings()
     ensure_runtime_dirs(settings)
-    persona = load_persona(settings.voicebot_persona_path)
+    persona = load_persona(settings.discordtalk_persona_path)
 
-    consent = ConsentState(transcription_active=settings.voicebot_auto_activate)
+    consent = ConsentState(transcription_active=settings.discordtalk_auto_activate)
     adapter = DiscordAdapter(
         PlaceholderGateway(),
         consent=consent,
@@ -33,16 +33,16 @@ def build_bot_context():
         allowed_channel_ids=settings.allowed_channel_ids,
     )
     policy = ResponsePolicy(
-        mode=settings.voicebot_response_mode,
+        mode=settings.discordtalk_response_mode,
         wake_names=settings.wake_names or list(persona.get("wake_names", ["Avalin"])),
     )
     privacy = PrivacyPolicy(
-        store_raw_audio=settings.voicebot_store_raw_audio,
-        store_transcripts=settings.voicebot_store_transcripts,
-        delete_buffers_after_asr=settings.voicebot_delete_buffers_after_asr,
-        ignore_self_audio=settings.voicebot_ignore_self_audio,
-        require_activation_announcement=settings.voicebot_require_activation_announcement,
-        auto_activate=settings.voicebot_auto_activate,
+        store_raw_audio=settings.discordtalk_store_raw_audio,
+        store_transcripts=settings.discordtalk_store_transcripts,
+        delete_buffers_after_asr=settings.discordtalk_delete_buffers_after_asr,
+        ignore_self_audio=settings.discordtalk_ignore_self_audio,
+        require_activation_announcement=settings.discordtalk_require_activation_announcement,
+        auto_activate=settings.discordtalk_auto_activate,
         allowed_channel_ids=settings.allowed_channel_ids,
     )
     return settings, adapter, policy, privacy, PLANNED_COMMANDS
@@ -51,7 +51,7 @@ def build_bot_context():
 async def _async_main(*, dry_run: bool) -> int:
     settings, adapter, policy, privacy, commands = build_bot_context()
 
-    print("Avalin Discord bot")
+    print("DiscordTalk Discord bot")
     print(f"  response_mode={policy.mode.value}")
     print(f"  wake_names={policy.wake_names}")
     print(f"  allowed_channels={settings.allowed_channel_ids or '(none - set allowlist)'}")
@@ -78,7 +78,7 @@ async def _async_main(*, dry_run: bool) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Avalin Discord voice bot")
+    parser = argparse.ArgumentParser(description="DiscordTalk Discord voice bot (default persona: Avalin)")
     parser.add_argument(
         "--dry-run",
         action="store_true",

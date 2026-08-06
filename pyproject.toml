@@ -3,9 +3,9 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "avalin"
+name = "discordtalk"
 version = "0.1.0"
-description = "Local voice-to-voice chatbot and Discord voice-channel bot (Avalin)"
+description = "DiscordTalk — modular local voice assistant and Discord voice-channel framework (default persona: Avalin)"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
@@ -32,7 +32,6 @@ asr = [
 vad = [
   "torch>=2.2",
 ]
-# Local mic milestone: faster-whisper + Silero (torch)
 local = [
   "faster-whisper>=1.0",
   "torch>=2.2",
@@ -46,13 +45,14 @@ dev = [
 ]
 
 [project.scripts]
-avalin-local = "apps.local_client.main:main"
-avalin-discord = "apps.discord_bot.main:main"
-avalin-check = "scripts.check_environment:main"
+discordtalk = "apps.local_client.main:main"
+discordtalk-local = "apps.local_client.main:main"
+discordtalk-discord = "apps.discord_bot.main:main"
+discordtalk-check = "scripts.check_environment:main"
 
 [tool.setuptools.packages.find]
 where = ["src", "."]
-include = ["voicebot*", "apps*", "scripts*"]
+include = ["discordtalk*", "apps*", "scripts*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

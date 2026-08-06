@@ -11,10 +11,10 @@ ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
 sys.path.insert(0, str(SRC))
 
-from voicebot.config.settings import ResponseMode, Settings
-from voicebot.conversation.events import SpeakerRef, Transcript
-from voicebot.conversation.policy import DecisionAction, ResponsePolicy, mentions_wake_name, strip_wake_name
-from voicebot.privacy import ConsentState, SelfHearingGuard
+from discordtalk.core.config.settings import ResponseMode, Settings
+from discordtalk.core.conversation.events import SpeakerRef, Transcript
+from discordtalk.core.conversation.policy import DecisionAction, ResponsePolicy, mentions_wake_name, strip_wake_name
+from discordtalk.core.privacy import ConsentState, SelfHearingGuard
 
 
 def _transcript(text: str) -> Transcript:
@@ -71,10 +71,10 @@ def test_conversation_mode_requires_opt_in() -> None:
 
 def test_privacy_defaults_locked_down() -> None:
     settings = Settings()
-    assert settings.voicebot_store_raw_audio is False
-    assert settings.voicebot_store_transcripts is False
-    assert settings.voicebot_auto_activate is False
-    assert settings.voicebot_response_mode is ResponseMode.WAKE_NAME
+    assert settings.discordtalk_store_raw_audio is False
+    assert settings.discordtalk_store_transcripts is False
+    assert settings.discordtalk_auto_activate is False
+    assert settings.discordtalk_response_mode is ResponseMode.WAKE_NAME
     assert "Avalin" in settings.wake_names
 
 

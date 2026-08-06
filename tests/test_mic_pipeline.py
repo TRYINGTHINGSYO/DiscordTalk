@@ -12,16 +12,16 @@ ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
 sys.path.insert(0, str(SRC))
 
-from voicebot.asr.base import ASRConfig
-from voicebot.asr.device import resolve_asr_device
-from voicebot.asr.faster_whisper_provider import EchoStubASR
-from voicebot.audio.capture import TurnCollector
-from voicebot.audio.io import f32_to_pcm16_bytes
-from voicebot.config.settings import ResponseMode, Settings
-from voicebot.conversation.events import AudioUtterance, SpeakerRef, Transcript
-from voicebot.conversation.policy import DecisionAction, ResponsePolicy
-from voicebot.vad.base import VADConfig, VADResult, VADState
-from voicebot.vad.providers import EnergyStubVAD
+from discordtalk.providers.asr.base import ASRConfig
+from discordtalk.providers.asr.device import resolve_asr_device
+from discordtalk.providers.asr.faster_whisper_provider import EchoStubASR
+from discordtalk.voice.capture import TurnCollector
+from discordtalk.voice.io import f32_to_pcm16_bytes
+from discordtalk.core.config.settings import ResponseMode, Settings
+from discordtalk.core.conversation.events import AudioUtterance, SpeakerRef, Transcript
+from discordtalk.core.conversation.policy import DecisionAction, ResponsePolicy
+from discordtalk.providers.vad.base import VADConfig, VADResult, VADState
+from discordtalk.providers.vad.providers import EnergyStubVAD
 
 
 def _speaker() -> SpeakerRef:
@@ -165,11 +165,11 @@ def test_cpu_float16_request_becomes_int8() -> None:
 
 def test_privacy_defaults_still_locked() -> None:
     settings = Settings()
-    assert settings.voicebot_store_raw_audio is False
-    assert settings.voicebot_store_transcripts is False
-    assert settings.voicebot_delete_buffers_after_asr is True
-    assert settings.voicebot_max_utterance_s == 20.0
-    assert settings.voicebot_vad_min_speech_ms == 250
+    assert settings.discordtalk_store_raw_audio is False
+    assert settings.discordtalk_store_transcripts is False
+    assert settings.discordtalk_delete_buffers_after_asr is True
+    assert settings.discordtalk_max_utterance_s == 20.0
+    assert settings.discordtalk_vad_min_speech_ms == 250
 
 
 def test_energy_stub_vad_turn_complete_sample_based() -> None:
