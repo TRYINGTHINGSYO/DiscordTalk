@@ -50,21 +50,36 @@ def check_ffmpeg() -> bool:
     return False
 
 
-def check_ollama() -> bool:
+def check_local_llm() -> bool:
+    """Probe the configured models endpoint without generating a chat completion."""
     try:
-        import httpx
-    except ImportError:
-        _warn("httpx not installed - skip Ollama probe (pip install -e .)")
-        return False
-    base = os.environ.get("DISCORDTALK_LLM_BASE_URL", "http://127.0.0.1:11434")
-    try:
-        response = httpx.get(f"{base.rstrip('/')}/api/tags", timeout=2.0)
-        if response.status_code == 200:
-            _ok(f"Ollama reachable at {base}")
+        from discordtalk.core.config import get_settings
+        from discordtalk.providers.llm import LLMConfig, create_llm
+
+        settings = get_settings()
+        provider = create_llm(
+            settings.discordtalk_llm_provider,
+            LLMConfig(
+                base_url=settings.discordtalk_llm_base_url,
+                model=settings.discordtalk_llm_model,
+                api_key=settings.discordtalk_llm_api_key,
+                timeout_seconds=min(settings.discordtalk_llm_timeout_seconds, 3.0),
+                temperature=settings.discordtalk_llm_temperature,
+                max_tokens=settings.discordtalk_llm_max_tokens,
+            ),
+        )
+        provider.load()
+        try:
+            status = provider.check_health()
+        finally:
+            provider.unload()
+        label = f"{settings.discordtalk_llm_provider} at {status.endpoint}: {status.detail}"
+        if status.reachable:
+            _ok(f"Local LLM reachable ({label})")
             return True
-        _warn(f"Ollama responded HTTP {response.status_code} at {base}")
-    except Exception as exc:
-        _warn(f"Ollama not reachable at {base} ({exc})")
+        _fail(f"Local LLM unavailable ({label})")
+    except Exception as exc:  # noqa: BLE001 - checker must report configuration/import failures
+        _fail(f"Local LLM health check failed ({exc})")
     return False
 
 
@@ -93,7 +108,7 @@ def check_cuda() -> None:
         else:
             _warn("torch installed but CUDA not available (Silero still works on CPU)")
     else:
-        _warn("torch not installed (needed for Silero VAD). pip install -e \".[local]\"")
+        _warn('torch not installed (needed for Silero VAD). pip install -e ".[local]"')
 
 
 def check_portaudio() -> None:
@@ -119,6 +134,7 @@ def check_optional_stack() -> None:
         "sounddevice": "Local mic/speakers",
         "yaml": "Persona config",
         "pydantic": "Settings",
+        "httpx": "OpenAI-compatible LLM client",
         "ctranslate2": "CTranslate2 (faster-whisper backend)",
     }
     for mod, label in modules.items():
@@ -177,6 +193,8 @@ def check_paths() -> None:
         "apps/discord_bot/main.py",
         "src/discordtalk/voice/local_loop.py",
         "src/discordtalk/providers/asr/device.py",
+        "src/discordtalk/providers/llm/providers.py",
+        "src/discordtalk/core/conversation/session.py",
         "src/discordtalk/plugins/base.py",
         "src/discordtalk/adapters/terminal/__init__.py",
     ):
@@ -189,17 +207,25 @@ def check_paths() -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="DiscordTalk environment checker")
-    parser.parse_args(argv)
+    parser.add_argument(
+        "--llm-only",
+        action="store_true",
+        help="Only probe the configured local LLM models endpoint",
+    )
+    args = parser.parse_args(argv)
 
     print("DiscordTalk environment check")
     print(f"Project root: {ROOT}")
     print()
 
+    if args.llm_only:
+        return 0 if check_local_llm() else 1
+
     ok = check_python()
     print("\nToolchain")
     check_ffmpeg()
     check_portaudio()
-    check_ollama()
+    ok = check_local_llm() and ok
     check_cuda()
 
     print("\nPython packages")

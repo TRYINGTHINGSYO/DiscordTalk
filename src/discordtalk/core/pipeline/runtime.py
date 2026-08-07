@@ -4,16 +4,16 @@ from __future__ import annotations
 
 import queue
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Callable
 
-from discordtalk.providers.asr.base import ASRProvider
 from discordtalk.core.conversation.events import AudioUtterance, ChatMessage, Transcript
-from discordtalk.core.conversation.policy import DecisionAction, ResponsePolicy
-from discordtalk.providers.llm.base import LLMProvider
+from discordtalk.core.conversation.policy import ResponsePolicy
+from discordtalk.core.conversation.session import ConversationSession, respond_to_transcript
 from discordtalk.core.privacy.policy import PrivacyPolicy
+from discordtalk.providers.asr.base import ASRProvider
+from discordtalk.providers.llm.base import LLMProvider
 from discordtalk.providers.tts.base import AudioChunk, TTSProvider
-
 
 AudioSink = Callable[[AudioChunk], None]
 
@@ -33,7 +33,7 @@ class VoicePipeline:
     policy: ResponsePolicy
     privacy: PrivacyPolicy = field(default_factory=PrivacyPolicy)
     on_audio: AudioSink | None = None
-    history: list[ChatMessage] = field(default_factory=list)
+    conversation: ConversationSession = field(default_factory=ConversationSession)
 
     def __post_init__(self) -> None:
         self.queues = WorkerQueues(
@@ -62,21 +62,27 @@ class VoicePipeline:
                 q.put_nowait(None)  # type: ignore[arg-type]
             except queue.Full:
                 pass
+        self.conversation.clear()
+
+    @property
+    def history(self) -> list[ChatMessage]:
+        return self.conversation.history
 
     def submit_utterance(self, utterance: AudioUtterance) -> None:
         self.queues.asr.put(utterance, timeout=1.0)
 
     def handle_transcript_sync(self, transcript: Transcript) -> AudioChunk | None:
         """Single-threaded path used by the local client scaffold."""
-        decision = self.policy.decide(transcript)
-        if decision.action is not DecisionAction.RESPOND:
-            return None
-        self.history.append(
-            ChatMessage(role="user", content=decision.cleaned_text, speaker_id=transcript.speaker.user_id)
+        result = respond_to_transcript(
+            transcript=transcript,
+            policy=self.policy,
+            session=self.conversation,
+            provider=self.llm,
+            stream=False,
         )
-        reply = self.llm.chat(self.history)
-        self.history.append(ChatMessage(role="assistant", content=reply))
-        audio = self.tts.synthesize(reply)
+        if not result.reply:
+            return None
+        audio = self.tts.synthesize(result.reply)
         if self.on_audio is not None:
             self.on_audio(audio)
         return audio
@@ -104,20 +110,16 @@ class VoicePipeline:
             if transcript is None:
                 break
             try:
-                decision = self.policy.decide(transcript)
-                if decision.action is not DecisionAction.RESPOND:
-                    continue
-                self.history.append(
-                    ChatMessage(
-                        role="user",
-                        content=decision.cleaned_text,
-                        speaker_id=transcript.speaker.user_id,
-                    )
+                result = respond_to_transcript(
+                    transcript=transcript,
+                    policy=self.policy,
+                    session=self.conversation,
+                    provider=self.llm,
+                    stream=False,
                 )
-                # Stream tokens later; first version buffers then sentence-splits.
-                reply = self.llm.chat(self.history)
-                self.history.append(ChatMessage(role="assistant", content=reply))
-                self.queues.tts.put(reply, timeout=1.0)
+                if not result.reply:
+                    continue
+                self.queues.tts.put(result.reply, timeout=1.0)
             except Exception:
                 continue
 

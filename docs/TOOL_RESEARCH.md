@@ -41,20 +41,26 @@ Upstream: https://github.com/SYSTRAN/faster-whisper
 
 ## LLM
 
-Primary: **Ollama** REST API (`qwen3:8b` default) for easy model swaps.
+Primary: **Ollama** through its OpenAI-compatible API (`qwen3:8b` default) for easy model swaps.
 
 ```env
-DISCORDTALK_LLM_BASE_URL=http://127.0.0.1:11434
+DISCORDTALK_LLM_BASE_URL=http://127.0.0.1:11434/v1
 DISCORDTALK_LLM_MODEL=qwen3:8b
-DISCORDTALK_LLM_PROVIDER=ollama
+DISCORDTALK_LLM_PROVIDER=openai-compatible
+DISCORDTALK_LLM_API_KEY=local
 ```
 
 Swap via `LLMProvider`:
 
-- `openai_compatible` / `llamacpp` / `lm_studio` → OpenAI chat completions
+- `openai-compatible` (recommended) plus aliases `ollama`, `llamacpp`, `lm_studio`, and
+  `koboldcpp` → OpenAI Chat Completions
 - Target ~7B–9B quantized instruct for voice latency
 
 llama.cpp `llama-server` is the stronger long-term local deploy option once stable.
+
+Health checks use `GET /v1/models`, never a full chat request. Chat failures are separated into
+connection, timeout, missing-model, invalid-response, and empty-response errors. Streaming uses
+OpenAI-style SSE `data:` chunks and accumulates the final assistant turn in memory.
 
 ## TTS
 
