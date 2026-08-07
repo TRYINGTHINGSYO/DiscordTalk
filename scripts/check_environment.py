@@ -69,7 +69,8 @@ def check_discord(*, require_token: bool = True) -> bool:
         try:
             guild_id = settings.configured_discord_guild_id
             if guild_id is None:
-                _warn("No Discord guild ID configured; slash commands will be global")
+                _fail("DISCORDTALK_DISCORD_GUILD_ID is required for private-server mode")
+                good = False
             else:
                 _ok(f"Discord guild ID parses ({guild_id})")
         except ValueError:
@@ -80,8 +81,7 @@ def check_discord(*, require_token: bool = True) -> bool:
             if channels:
                 _ok(f"Discord voice allowlist parses ({len(channels)} channel(s))")
             else:
-                _fail("Discord voice channel allowlist is empty")
-                good = False
+                _ok("Discord voice allowlist disabled (configured guild channels are allowed)")
         except ValueError:
             _fail("DISCORDTALK_DISCORD_ALLOWED_CHANNEL_IDS must contain integers")
             good = False
@@ -95,11 +95,15 @@ def check_discord(*, require_token: bool = True) -> bool:
 
         discord_version = importlib.metadata.version("discord.py")
         recv_version = importlib.metadata.version("discord-ext-voice-recv")
+        davey_version = importlib.metadata.version("davey")
         _ok(f"discord.py {discord_version}")
         _ok(f"discord-ext-voice-recv {recv_version} (experimental adapter isolated)")
+        _ok(f"davey {davey_version} (Discord DAVE media encryption)")
         try:
             _encoder = discord.opus.Encoder()
             _ok("Discord Opus encoder available")
+            _decoder = discord.opus.Decoder()
+            _ok("Discord Opus decoder available")
         except Exception as exc:  # noqa: BLE001 - native library availability varies
             _fail(f"Discord Opus encoder unavailable ({type(exc).__name__})")
             good = False
@@ -255,6 +259,7 @@ def check_optional_stack() -> None:
     modules = {
         "faster_whisper": "ASR (faster-whisper)",
         "torch": "Silero VAD (torch)",
+        "silero_vad": "Silero VAD 6.2.1 model package",
         "discord": "Discord bot",
         "discord.ext.voice_recv": "Discord per-user voice receive extension",
         "nacl": "PyNaCl (Discord voice)",

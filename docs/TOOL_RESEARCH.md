@@ -4,20 +4,34 @@ Reference notes for DiscordTalk's recommended stack (default persona: Avalin). P
 
 ## Discord audio
 
-- **discord.py 2.x** + **discord-ext-voice-recv 0.5.2a179** + **PyNaCl** + **FFmpeg**
+- **discord.py 2.7.1+** + **discord-ext-voice-recv 0.5.2a179** + **davey** + **PyNaCl**
+  + **FFmpeg**
 - `discord-ext-voice-recv` provides an `AudioSink` for **per-user** receive streams (critical vs mixed audio).
 - Treat the extension as experimental: isolate behind `DiscordVoiceGateway`, add reconnect + receive watchdog.
-- The selected receive build declares `discord.py[voice]>=2.5`; DiscordTalk pins the alpha receive
-  build exactly and constrains `discord.py>=2.5,<3` to avoid silently crossing unstable APIs.
+- DiscordTalk requires `discord.py>=2.7.1,<3` for Discord's DAVE media-encryption session. The
+  selected receive extension predates DAVE, so the isolated gateway removes the DAVE layer after
+  RTP transport decryption and before Opus decoding. The alpha receive build remains pinned exactly.
+- Discord's voice close-code table defines `4006` as “session no longer valid”; its voice connection
+  guide requires returning to the full Connecting flow when Resume fails. discord.py 2.7.1 already
+  treats `4006` as a non-resumed reconnect, so DiscordTalk must not run a competing transport
+  reconnect. The local watchdog owns receive-sink recovery only.
+- Discord's voice guide says channel moves can reuse an endpoint while issuing a new token and that
+  the previous voice session cannot be reused. Sink generations are therefore rebuilt after a
+  non-resumed transport handshake, including moves, while true voice Resume preserves DAVE state.
 - Decoded sink PCM is 48 kHz stereo. Each user's stream is independently converted to 16 kHz mono
   before VAD/ASR. Playback uses a memory-backed PCM `AudioSource`, so it creates no temp files or
   FFmpeg subprocess; the checker still detects FFmpeg for future encoded-media paths.
 - Upstream: https://github.com/imayhaveborkedit/discord-ext-voice-recv
+- DAVE support in discord.py: https://github.com/Rapptz/discord.py
+- Discord voice connections and DAVE: https://docs.discord.com/developers/topics/voice-connections
+- Discord voice close codes: https://docs.discord.com/developers/topics/opcodes-and-status-codes
 
 ## VAD
 
-- **Silero VAD** — small, CPU-fast, 8/16 kHz, speech vs silence/noise.
-- One VAD state machine per Discord user.
+- **silero-vad 6.2.1** — small, CPU-fast, 8/16 kHz, speech vs silence/noise.
+- The packaged TorchScript weights load once per provider pool. Each Discord user gets an
+  independent cloned streaming model because Silero stores recurrent state on the model object;
+  turn completion calls `reset_states()` without another model or hub load.
 - Finalize a turn after ~500–900 ms silence (`DISCORDTALK_VAD_SILENCE_MS=700` default).
 - Upstream: https://github.com/snakers4/silero-vad
 
@@ -97,7 +111,7 @@ Rule: prove Discord playback + sentence streaming + interrupts on a fast voice b
 
 | Mode | Behavior |
 |------|----------|
-| `manual` | Slash-command gated |
+| `manual` | Voice responses disabled; typed `/ask` diagnostic remains available |
 | `wake_name` | Respond when the persona (default **Avalin**) is addressed |
 | `conversation` | Stay active after opt-in |
 | `always` | Testing only |
@@ -109,5 +123,5 @@ Discord-VC-LLM, discospeech, and similar demos prove feasibility. Do not copy wh
 ## Consent commands (implemented)
 
 ```text
-/join /leave /activate /deactivate /privacy /ignore-me /unignore-me /status /stop /clear-history /ask
+/join /leave /activate /deactivate /privacy /ignore-me /unignore-me /status /voice-status /stop /clear-history /ask
 ```

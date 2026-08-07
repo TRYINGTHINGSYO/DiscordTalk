@@ -143,7 +143,7 @@ class Settings(BaseSettings):
     @property
     def discord_allowed_channel_ids(self) -> list[int]:
         value = self.discordtalk_discord_allowed_channel_ids.strip()
-        if not value:
+        if not value and "discordtalk_discord_allowed_channel_ids" not in self.model_fields_set:
             return self.allowed_channel_ids
         return [int(part.strip()) for part in value.split(",") if part.strip()]
 

@@ -118,7 +118,7 @@ Provider selection is explicit: `kokoro` is real speech, `tone_stub` is the opt-
 - Raw audio storage: **off**
 - Transcript logging: **off**
 - Auto-activation: **off**
-- Channel allowlist required for Discord join
+- Guild restriction required; optional channel allowlist narrows Discord joins
 - Activation announcement required
 - Temporary buffers deleted after ASR
 - Conversation history exists only in memory and is cleared on application exit
@@ -139,26 +139,50 @@ No stock plugins yet — registry only.
 
 ## Discord isolation
 
-`discord-ext-voice-recv` stays behind `DiscordVoiceGateway`; `gateway.py` is the only module that
-imports the experimental extension or `discord.py`. Receive callbacks return to the asyncio loop
-with `call_soon_threadsafe`, and all higher layers are tested with fake gateways.
+`discord-ext-voice-recv` stays behind `DiscordVoiceGateway`; `gateway.py` and its small
+`dave_compat.py` bridge are the only modules coupled to the experimental extension or `discord.py`.
+discord.py negotiates DAVE media encryption; the compatibility bridge DAVE-decrypts each sender's
+transport-decrypted Opus frame before the older receive extension invokes libopus. Isolated Opus
+errors drop one packet; repeated errors reset only that SSRC's decoder, while persistent errors stop
+the receive sink so the watchdog can restart it with bounded backoff. Receive callbacks return to
+the asyncio loop with `call_soon_threadsafe`, and all higher layers are tested with fake gateways.
+`/join` establishes
+the voice connection without receiving. `/activate` attaches the in-memory receive sink;
+`/deactivate`, channel moves, and `/leave` stop it. Reconnect recovery reattaches the sink only when
+listening consent is still active.
+
+Every slash-command handler acknowledges its interaction before validation or provider work, then
+edits the deferred original response. An already-acknowledged interaction uses a follow-up instead.
+The command service serializes join/move/activate/deactivate/leave and records its session channel
+only after the gateway connection and runtime startup both succeed; `/voice-status` reports gateway,
+voice-client, and command-session channel state separately so divergence is visible.
 
 ```text
 per-user decoded PCM (48 kHz stereo)
         -> bot/self/consent/ignore/channel filters (before buffering)
         -> downmix + resample (16 kHz mono)
-        -> one Silero VAD + TurnCollector per Discord user
+        -> one shared Silero weight load + independent stream state/TurnCollector per user
         -> bounded finalized-turn FIFO (visible drop-newest diagnostic)
         -> small ASR worker pool
         -> one LLM lock + bounded in-memory history per active voice channel
         -> sentence chunker -> one bounded TTS/playback worker
-        -> memory-backed 48 kHz stereo Discord AudioSource
+        -> Kokoro 24 kHz mono PCM -> memory-backed 48 kHz stereo Discord AudioSource
 ```
 
-The receive watchdog checks the sink and voice-connection state instead of elapsed time since the
-last packet. A naturally silent channel therefore remains healthy. Leaving clears each partial
+The receive watchdog checks the sink, packet-router thread, and voice-connection state instead of
+elapsed time since the last packet. A naturally silent channel therefore remains healthy. Repeated
+recovery attempts use bounded exponential backoff and rebuild only the receive sink after persistent
+decode failures. discord.py is the sole owner of voice transport reconnects. A `4006` invalid voice
+session takes its non-resumed handshake path; once the new voice transport is ready, DiscordTalk
+destroys the obsolete reader and attaches a new generation of the in-memory sink. Resume-capable
+disconnects preserve the existing reader and DAVE session. A per-guild OS lock prevents two bot
+processes from creating independent voice sessions with the same identity. Leaving clears each partial
 user buffer, queued turn, playback item, and conversation turn. The SDK-neutral command service
-enforces guild scope, voice-channel membership, and the channel allowlist.
+requires the configured guild and the caller's voice-channel membership. A non-empty channel list
+adds strict channel filtering; an empty list permits any channel in that guild. `/join` uses the
+gateway's native move operation when the caller changes channels, while deactivating listening and
+restarting the memory-only session so queued audio, playback, and conversation history do not cross
+the channel boundary.
 
 ## Implementation milestones
 

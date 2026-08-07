@@ -1,20 +1,21 @@
 # DiscordTalk privacy and consent
 
 DiscordTalk's Discord voice path is opt-in for each connected session. Joining a channel does not
-start transcription. A user in the same allowlisted voice channel must run `/activate`; by default
-the bot posts a visible listening announcement. `/deactivate` stops new processing and clears all
-partial user audio buffers.
+start transcription. A user in the same permitted voice channel must run `/activate`; by default
+the bot posts a visible listening announcement and attaches the Discord receive sink. `/deactivate`
+stops the sink, stops new processing, and clears all partial user audio buffers.
 
 ## Data lifecycle
 
-- Bot, self, ignored-user, inactive-session, and non-allowlisted packets are rejected before any
-  VAD or audio buffer sees them.
+- Bot, self, ignored-user, and inactive-session packets are rejected before any VAD or audio buffer
+  sees them. When strict channel allowlisting is enabled, excluded-channel packets are also rejected
+  before buffering.
 - Each user has a separate in-memory PCM buffer. Finalized audio is cleared immediately after ASR,
   including failed or rejected turns.
 - Transcripts are passed directly to response policy and are never written to disk or included in
   operational logs.
 - Recent user/assistant turns live only in one bounded `ConversationSession` for the current voice
-  channel. `/clear-history`, `/leave`, and process shutdown clear them.
+  channel. `/clear-history`, a `/join` move, `/leave`, and process shutdown clear them.
 - Kokoro PCM remains in memory, is serialized through one playback worker, and is cleared after
   playback or cancellation.
 - The ignore list exists only for the current process. `/ignore-me` also discards any partial audio
@@ -22,7 +23,11 @@ partial user audio buffers.
 
 Host logs may contain event names, numeric user/guild/channel identifiers, queue depths, durations,
 latencies, provider state, and exception type names. They must not contain bot tokens, transcript
-text, prompts, generated replies, PCM, or secrets. Transcript debug logging is deliberately absent.
+text, prompts, generated replies, PCM, or secrets. Transcript debug logging is absent by default.
+
+The explicit `--debug-transcripts` CLI flag is the sole exception: it temporarily adds ASR transcript
+text to private host logs for diagnosis. It is off by default, never affects audio persistence, and
+must not be used when logs could be shared.
 
 DiscordTalk is not a recorder: it creates no audio files, transcript files, database rows, or cloud
 uploads. Server administrators should still tell members what the bot does and comply with the

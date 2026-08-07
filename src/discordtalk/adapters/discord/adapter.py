@@ -31,12 +31,96 @@ AudioPacketHandler = Callable[[DiscordAudioPacket], Awaitable[None] | None]
 class DiscordVoiceGateway(ABC):
     """Join/leave channels, play audio, receive per-user streams."""
 
+    @property
+    def connected_channel_id(self) -> int | None:
+        return None
+
+    @property
+    def connected_guild_id(self) -> int | None:
+        return None
+
+    @property
+    def is_connected(self) -> bool:
+        return False
+
+    @property
+    def voice_client_connected(self) -> bool:
+        return self.is_connected
+
+    @property
+    def is_receiving(self) -> bool:
+        return False
+
+    @property
+    def is_playing(self) -> bool:
+        return False
+
+    @property
+    def packet_router_alive(self) -> bool:
+        return False
+
+    @property
+    def packet_count(self) -> int:
+        return 0
+
+    @property
+    def dropped_packet_count(self) -> int:
+        return 0
+
+    @property
+    def decode_error_count(self) -> int:
+        return 0
+
+    @property
+    def voice_client_instance_count(self) -> int:
+        return 1 if self.is_connected else 0
+
+    @property
+    def voice_ws_state(self) -> str:
+        return "connected" if self.is_connected else "disconnected"
+
+    @property
+    def voice_session_generation(self) -> int:
+        return 0
+
+    @property
+    def reconnect_owner(self) -> str:
+        return "discord.py" if self.is_connected else "none"
+
+    @property
+    def reconnect_attempt(self) -> int:
+        return 0
+
+    @property
+    def last_close_code(self) -> int | None:
+        return None
+
+    @property
+    def dave_session_ready(self) -> bool:
+        return False
+
+    @property
+    def receive_sink_generation(self) -> int:
+        return 0
+
+    @property
+    def transport_reconnecting(self) -> bool:
+        return False
+
     @abstractmethod
     async def connect(self, channel_id: int) -> None:
         ...
 
     @abstractmethod
     async def disconnect(self) -> None:
+        ...
+
+    @abstractmethod
+    async def start_receive(self) -> None:
+        ...
+
+    @abstractmethod
+    async def stop_receive(self) -> None:
         ...
 
     @abstractmethod
@@ -86,26 +170,34 @@ class DiscordAdapter:
         consent: ConsentState | None = None,
         self_guard: SelfHearingGuard | None = None,
         allowed_channel_ids: list[int] | None = None,
+        on_diagnostic: Callable[[str, dict[str, object]], None] | None = None,
     ) -> None:
         self.gateway = gateway
         self.consent = consent or ConsentState()
         self.self_guard = self_guard or SelfHearingGuard()
         self.allowed_channel_ids = allowed_channel_ids or []
+        self.on_diagnostic = on_diagnostic
         self.watchdog = VoiceRecvWatchdog()
         self._packet_handler: AudioPacketHandler | None = None
         self.filtered_packets = 0
 
     def channel_allowed(self, channel_id: int) -> bool:
-        if not self.allowed_channel_ids:
-            return False
-        return channel_id in self.allowed_channel_ids
+        return not self.allowed_channel_ids or channel_id in self.allowed_channel_ids
+
+    @property
+    def channel_allowlist_enabled(self) -> bool:
+        return bool(self.allowed_channel_ids)
 
     async def join(self, channel_id: int) -> None:
         if not self.channel_allowed(channel_id):
-            raise PermissionError(
-                f"Channel {channel_id} is not in DISCORDTALK_ALLOWED_CHANNEL_IDS"
-            )
+            raise PermissionError("That voice channel is not in the DiscordTalk allowlist.")
         await self.gateway.connect(channel_id)
+
+    async def start_receive(self) -> None:
+        await self.gateway.start_receive()
+
+    async def stop_receive(self) -> None:
+        await self.gateway.stop_receive()
 
     async def leave(self) -> None:
         await self.gateway.disconnect()
@@ -114,26 +206,35 @@ class DiscordAdapter:
         self._packet_handler = handler
 
         def _wrapped(packet: DiscordAudioPacket) -> None:
+            def drop(reason: str) -> None:
+                self.filtered_packets += 1
+                packet.pcm16 = b""
+                if self.on_diagnostic is not None:
+                    self.on_diagnostic(
+                        "packet_filtered",
+                        {
+                            "user_id": packet.user_id,
+                            "guild_id": packet.guild_id,
+                            "channel_id": packet.channel_id,
+                            "reason": reason,
+                        },
+                    )
+
             self.watchdog.note_packet()
             if packet.is_bot:
-                self.filtered_packets += 1
-                packet.pcm16 = b""
+                drop("bot_account")
                 return
-            if self.self_guard.should_ignore_user(packet.user_id):
-                self.filtered_packets += 1
-                packet.pcm16 = b""
+            if self.self_guard.bot_user_id == packet.user_id:
+                drop("self_audio")
                 return
             if not self.consent.transcription_active:
-                self.filtered_packets += 1
-                packet.pcm16 = b""
+                drop("listening_inactive")
                 return
             if not self.consent.is_user_allowed(packet.user_id):
-                self.filtered_packets += 1
-                packet.pcm16 = b""
+                drop("user_ignored")
                 return
             if packet.channel_id is not None and not self.channel_allowed(packet.channel_id):
-                self.filtered_packets += 1
-                packet.pcm16 = b""
+                drop("channel_not_allowed")
                 return
             if handler is not None:
                 handler(packet)
@@ -156,12 +257,34 @@ class PlaceholderGateway(DiscordVoiceGateway):
     def __init__(self) -> None:
         self._handler: AudioPacketHandler | None = None
         self.connected_channel: int | None = None
+        self.receiving = False
+
+    @property
+    def connected_channel_id(self) -> int | None:
+        return self.connected_channel
+
+    @property
+    def is_connected(self) -> bool:
+        return self.connected_channel is not None
+
+    @property
+    def is_receiving(self) -> bool:
+        return self.receiving
 
     async def connect(self, channel_id: int) -> None:
         self.connected_channel = channel_id
 
     async def disconnect(self) -> None:
+        self.receiving = False
         self.connected_channel = None
+
+    async def start_receive(self) -> None:
+        if self.connected_channel is None:
+            raise RuntimeError("Discord voice receive requested while disconnected.")
+        self.receiving = True
+
+    async def stop_receive(self) -> None:
+        self.receiving = False
 
     async def play_pcm16(self, pcm16_mono: bytes, sample_rate: int) -> None:
         _ = (pcm16_mono, sample_rate)
@@ -179,7 +302,7 @@ class SlashCommandSpec(Protocol):
 
 
 PLANNED_COMMANDS: tuple[tuple[str, str], ...] = (
-    ("join", "Join your current voice channel (allowlisted only)."),
+    ("join", "Join your current permitted voice channel."),
     ("leave", "Leave the voice channel."),
     ("activate", "Enable transcription with a visible announcement."),
     ("deactivate", "Disable transcription."),
@@ -190,4 +313,5 @@ PLANNED_COMMANDS: tuple[tuple[str, str], ...] = (
     ("ask", "Send a request when Discord response mode is manual."),
     ("clear-history", "Clear this channel's in-memory conversation history."),
     ("status", "Show mode, queue depth, and health."),
+    ("voice-status", "Show private Discord voice connection and receive state."),
 )

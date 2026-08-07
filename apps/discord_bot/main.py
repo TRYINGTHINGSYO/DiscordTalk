@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import inspect
 import logging
+import os
 import sys
+import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -16,20 +20,181 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 
+def _unknown_interaction(error: Exception) -> bool:
+    return int(getattr(error, "code", 0) or 0) == 10062
+
+
+class DiscordTalkInstanceLock:
+    """Process-wide, per-guild lock that never stores credentials or configuration."""
+
+    def __init__(self, guild_id: int, *, directory: Path | None = None) -> None:
+        base = directory or Path(tempfile.gettempdir())
+        self.path = base / f"discordtalk-guild-{guild_id}.lock"
+        self._handle = None
+
+    def acquire(self) -> bool:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        handle = self.path.open("a+b")
+        handle.seek(0, os.SEEK_END)
+        if handle.tell() == 0:
+            handle.write(b"\0")
+            handle.flush()
+        handle.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (OSError, PermissionError):
+            handle.close()
+            return False
+        self._handle = handle
+        return True
+
+    def release(self) -> None:
+        handle = self._handle
+        if handle is None:
+            return
+        try:
+            handle.seek(0)
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        finally:
+            handle.close()
+            self._handle = None
+
+
+async def execute_interaction_command(
+    interaction,
+    operation: Callable[[], object],
+    *,
+    visible: bool = False,
+    on_diagnostic: Callable[[str, dict[str, object]], None] | None = None,
+) -> bool:
+    """Acknowledge immediately, then safely deliver one command result."""
+    acknowledged_here = False
+    try:
+        if not interaction.response.is_done():
+            await interaction.response.defer(ephemeral=not visible, thinking=True)
+            acknowledged_here = True
+    except Exception as exc:  # noqa: BLE001 - Discord transport errors vary by response state
+        event = "interaction_expired" if _unknown_interaction(exc) else "interaction_defer_error"
+        if on_diagnostic is not None:
+            on_diagnostic(event, {"error_type": type(exc).__name__})
+        return False
+
+    succeeded = True
+    try:
+        result = operation()
+        if inspect.isawaitable(result):
+            result = await result
+        message = str(result)
+        ephemeral = not visible
+    except (PermissionError, ValueError, RuntimeError, LookupError) as exc:
+        succeeded = False
+        message = str(exc)
+        ephemeral = True
+    except Exception as exc:  # noqa: BLE001 - provider failures must not escape the command task
+        succeeded = False
+        if on_diagnostic is not None:
+            on_diagnostic("command_error", {"error_type": type(exc).__name__})
+        message = "DiscordTalk could not complete that command. Check the private host logs."
+        ephemeral = True
+
+    try:
+        if acknowledged_here:
+            await interaction.edit_original_response(content=message)
+        else:
+            await interaction.followup.send(message, ephemeral=ephemeral)
+    except Exception as exc:  # noqa: BLE001 - Discord transport errors vary by response state
+        event = "interaction_expired" if _unknown_interaction(exc) else "interaction_reply_error"
+        if on_diagnostic is not None:
+            on_diagnostic(event, {"error_type": type(exc).__name__})
+        return False
+    return succeeded
+
+
+def discord_receive_healthy(
+    gateway,
+    *,
+    receive_enabled: bool,
+    listening_active: bool,
+) -> bool:
+    """Treat discord.py-owned transport reconnects as pending, not sink failures."""
+    return bool(
+        not receive_enabled
+        or not listening_active
+        or gateway.transport_reconnecting
+        or (
+            gateway.voice_client_connected
+            and gateway.is_receiving
+            and gateway.packet_router_alive
+        )
+    )
+
+
+async def recover_discord_receive(
+    gateway,
+    *,
+    session_channel_id: int | None,
+    listening_active: bool,
+    on_diagnostic: Callable[[str, dict[str, object]], None] | None = None,
+) -> str:
+    """Recover only the receive sink; discord.py exclusively owns voice transport reconnects."""
+    if session_channel_id is None or not listening_active:
+        return "inactive"
+    if gateway.transport_reconnecting:
+        if on_diagnostic is not None:
+            on_diagnostic(
+                "voice_reconnect_delegated",
+                {
+                    "reconnect_owner": gateway.reconnect_owner,
+                    "reconnect_attempt": gateway.reconnect_attempt,
+                    "voice_ws_state": gateway.voice_ws_state,
+                    "last_close_code": gateway.last_close_code,
+                },
+            )
+        return "delegated"
+    if not gateway.voice_client_connected:
+        if on_diagnostic is not None:
+            on_diagnostic(
+                "receive_recovery_waiting_for_transport",
+                {
+                    "reconnect_owner": gateway.reconnect_owner,
+                    "voice_ws_state": gateway.voice_ws_state,
+                    "last_close_code": gateway.last_close_code,
+                },
+            )
+        return "waiting"
+    await gateway.restart_receive()
+    return "restarted"
+
+
 def _configuration(settings, guild_override: int | None = None) -> tuple[int | None, list[str]]:
     errors: list[str] = []
+    guild_invalid = False
     try:
         guild_id = guild_override or settings.configured_discord_guild_id
     except ValueError:
         guild_id = None
+        guild_invalid = True
         errors.append("DISCORDTALK_DISCORD_GUILD_ID must be an integer.")
+    if guild_id is None and not guild_invalid:
+        errors.append("DISCORDTALK_DISCORD_GUILD_ID is required for private-server mode.")
     try:
-        channels = settings.discord_allowed_channel_ids
+        _channels = settings.discord_allowed_channel_ids
     except ValueError:
-        channels = []
         errors.append("DISCORDTALK_DISCORD_ALLOWED_CHANNEL_IDS must be comma-separated integers.")
-    if not channels:
-        errors.append("At least one Discord voice channel must be allowlisted.")
     if settings.discordtalk_discord_max_concurrent_turns < 1:
         errors.append("DISCORDTALK_DISCORD_MAX_CONCURRENT_TURNS must be at least 1.")
     if settings.discordtalk_discord_turn_queue_size < 1:
@@ -44,12 +209,14 @@ def print_configuration(settings, *, guild_id: int | None, errors: list[str]) ->
 
     print("DiscordTalk Discord voice configuration")
     print(f"  token_configured={bool(settings.discord_token)} (value never displayed)")
-    print(f"  guild_id={guild_id or '(global commands)'}")
+    print(f"  guild_id={guild_id or '(not configured)'}")
     try:
         channels = settings.discord_allowed_channel_ids
     except ValueError:
         channels = "(invalid)"
     print(f"  allowed_channel_ids={channels}")
+    allowlisting = bool(channels) if isinstance(channels, list) else "(invalid)"
+    print(f"  channel_allowlisting={allowlisting}")
     print(f"  receive_enabled={settings.discordtalk_discord_receive_enabled}")
     print(f"  auto_reconnect={settings.discordtalk_discord_auto_reconnect}")
     print(f"  response_mode={settings.discordtalk_discord_response_mode.value}")
@@ -76,7 +243,13 @@ def print_configuration(settings, *, guild_id: int | None, errors: list[str]) ->
         print("  configuration=valid")
 
 
-def build_discord_stack(client, settings, *, guild_id: int | None):
+def build_discord_stack(
+    client,
+    settings,
+    *,
+    guild_id: int | None,
+    debug_transcripts: bool = False,
+):
     from discordtalk.adapters.discord import (
         DiscordAdapter,
         DiscordCommandService,
@@ -91,7 +264,7 @@ def build_discord_stack(client, settings, *, guild_id: int | None):
     from discordtalk.providers.asr import ASRConfig, create_asr
     from discordtalk.providers.llm import LLMConfig, create_llm
     from discordtalk.providers.tts import TTSConfig, create_tts
-    from discordtalk.providers.vad import VADConfig, create_vad
+    from discordtalk.providers.vad import VADConfig, create_vad_factory
 
     persona = load_persona(settings.discordtalk_persona_path)
     system_prompt = load_system_prompt(
@@ -139,12 +312,14 @@ def build_discord_stack(client, settings, *, guild_id: int | None):
         consent=ConsentState(transcription_active=False),
         self_guard=guard,
         allowed_channel_ids=settings.discord_allowed_channel_ids,
+        on_diagnostic=privacy_safe_log,
     )
     router = PerUserAudioRouter(
-        vad_factory=lambda: create_vad(settings.discordtalk_vad_provider, vad_config),
+        vad_factory=create_vad_factory(settings.discordtalk_vad_provider, vad_config),
         output_sample_rate=settings.discordtalk_asr_sample_rate,
         max_utterance_s=settings.discordtalk_max_utterance_s,
         min_speech_ms=settings.discordtalk_vad_min_speech_ms,
+        on_diagnostic=privacy_safe_log,
     )
     session = DiscordVoiceSession(
         adapter=adapter,
@@ -174,17 +349,25 @@ def build_discord_stack(client, settings, *, guild_id: int | None):
         packet_queue_size=settings.discordtalk_discord_packet_queue_size,
         turn_queue_size=settings.discordtalk_discord_turn_queue_size,
         playback_queue_size=settings.discordtalk_tts_queue_size,
+        debug_transcripts=debug_transcripts,
     )
     commands = DiscordCommandService(
         adapter=adapter,
         session=session,
         guild_id=guild_id,
         announce_listening=settings.discordtalk_discord_announce_listening,
+        on_diagnostic=privacy_safe_log,
     )
     return gateway, adapter, session, commands
 
 
-async def run_live(settings, *, guild_id: int | None, sync_commands: bool) -> int:
+async def run_live(
+    settings,
+    *,
+    guild_id: int | None,
+    sync_commands: bool,
+    debug_transcripts: bool = False,
+) -> int:
     from discordtalk.adapters.discord import CommandContext, ReceiveWatchdog, check_discord_imports
     from discordtalk.adapters.discord.runtime import privacy_safe_log
 
@@ -194,7 +377,12 @@ async def run_live(settings, *, guild_id: int | None, sync_commands: bool) -> in
     intents.voice_states = True
     client = discord.Client(intents=intents)
     tree = discord.app_commands.CommandTree(client)
-    gateway, adapter, session, commands = build_discord_stack(client, settings, guild_id=guild_id)
+    gateway, adapter, session, commands = build_discord_stack(
+        client,
+        settings,
+        guild_id=guild_id,
+        debug_transcripts=debug_transcripts,
+    )
     guild_scope = discord.Object(id=guild_id) if guild_id is not None else None
 
     def context(interaction) -> CommandContext:
@@ -206,52 +394,57 @@ async def run_live(settings, *, guild_id: int | None, sync_commands: bool) -> in
             voice_channel_id=int(channel.id) if channel is not None else None,
         )
 
-    async def respond(
-        interaction, operation, *, visible: bool = False, defer: bool = False
-    ) -> bool:
-        try:
-            if defer:
-                await interaction.response.defer(ephemeral=not visible, thinking=True)
-            result = operation()
-            if asyncio.iscoroutine(result):
-                result = await result
-            if defer:
-                await interaction.followup.send(str(result), ephemeral=not visible)
-            else:
-                await interaction.response.send_message(str(result), ephemeral=not visible)
-            return True
-        except (PermissionError, ValueError, RuntimeError, LookupError) as exc:
-            if defer:
-                await interaction.followup.send(str(exc), ephemeral=True)
-            else:
-                await interaction.response.send_message(str(exc), ephemeral=True)
-        except Exception as exc:  # noqa: BLE001 - do not leak provider details to Discord
-            privacy_safe_log("command_error", {"error_type": type(exc).__name__})
-            message = "DiscordTalk could not complete that command. Check the private host logs."
-            if defer:
-                await interaction.followup.send(message, ephemeral=True)
-            else:
-                await interaction.response.send_message(message, ephemeral=True)
-        return False
+    async def respond(interaction, operation, *, visible: bool = False) -> bool:
+        return await execute_interaction_command(
+            interaction,
+            operation,
+            visible=visible,
+            on_diagnostic=privacy_safe_log,
+        )
+
+    async def recover_receive() -> None:
+        await recover_discord_receive(
+            gateway,
+            session_channel_id=commands.current_channel_id,
+            listening_active=adapter.consent.transcription_active,
+            on_diagnostic=privacy_safe_log,
+        )
 
     watchdog = ReceiveWatchdog(
-        is_healthy=lambda: gateway.is_connected
-        and (not settings.discordtalk_discord_receive_enabled or gateway.is_listening),
-        recover=lambda: gateway.restart_receive()
-        if gateway.is_connected
-        else adapter.join(commands.current_channel_id),
+        is_healthy=lambda: discord_receive_healthy(
+            gateway,
+            receive_enabled=settings.discordtalk_discord_receive_enabled,
+            listening_active=adapter.consent.transcription_active,
+        ),
+        recover=recover_receive,
         interval_s=max(1.0, settings.discordtalk_discord_watchdog_timeout_seconds / 2),
         on_diagnostic=privacy_safe_log,
     )
 
-    @tree.command(name="join", description="Join your current allowlisted voice channel.", guild=guild_scope)
+    @tree.command(
+        name="join",
+        description="Join your current permitted voice channel.",
+        guild=guild_scope,
+    )
     async def join(interaction):
         ctx = context(interaction)
-        joined = await respond(
-            interaction, lambda: commands.join(ctx), visible=True, defer=True
+        moving = (
+            commands.current_channel_id is not None
+            and ctx.voice_channel_id is not None
+            and commands.current_channel_id != ctx.voice_channel_id
         )
-        if joined and commands.current_channel_id and settings.discordtalk_discord_auto_reconnect:
+        if moving:
+            await watchdog.stop()
+        joined = await respond(
+            interaction, lambda: commands.join(ctx), visible=True
+        )
+        if (
+            not joined
+            and adapter.consent.transcription_active
+            and settings.discordtalk_discord_auto_reconnect
+        ):
             watchdog.start()
+        if joined and commands.current_channel_id:
             privacy_safe_log(
                 "channel_joined",
                 {"guild_id": ctx.guild_id, "channel_id": commands.current_channel_id},
@@ -267,7 +460,7 @@ async def run_live(settings, *, guild_id: int | None, sync_commands: bool) -> in
             return await commands.leave(ctx)
 
         left = await respond(
-            interaction, leave_authorized, visible=True, defer=True
+            interaction, leave_authorized, visible=True
         )
         if left:
             privacy_safe_log(
@@ -278,6 +471,8 @@ async def run_live(settings, *, guild_id: int | None, sync_commands: bool) -> in
     async def activate(interaction):
         ctx = context(interaction)
         if await respond(interaction, lambda: commands.activate(ctx), visible=True):
+            if settings.discordtalk_discord_auto_reconnect:
+                watchdog.start()
             privacy_safe_log(
                 "listening_activated",
                 {"guild_id": ctx.guild_id, "channel_id": ctx.voice_channel_id},
@@ -286,7 +481,13 @@ async def run_live(settings, *, guild_id: int | None, sync_commands: bool) -> in
     @tree.command(name="deactivate", description="Disable voice transcription.", guild=guild_scope)
     async def deactivate(interaction):
         ctx = context(interaction)
-        if await respond(interaction, lambda: commands.deactivate(ctx), visible=True):
+
+        async def deactivate_authorized() -> str:
+            commands.authorize_same_channel(ctx)
+            await watchdog.stop()
+            return await commands.deactivate(ctx)
+
+        if await respond(interaction, deactivate_authorized, visible=True):
             privacy_safe_log(
                 "listening_deactivated",
                 {"guild_id": ctx.guild_id, "channel_id": ctx.voice_channel_id},
@@ -295,6 +496,14 @@ async def run_live(settings, *, guild_id: int | None, sync_commands: bool) -> in
     @tree.command(name="status", description="Show DiscordTalk session and queue status.", guild=guild_scope)
     async def status(interaction):
         await respond(interaction, lambda: commands.status(context(interaction)))
+
+    @tree.command(
+        name="voice-status",
+        description="Privately show Discord voice and receive state.",
+        guild=guild_scope,
+    )
+    async def voice_status(interaction):
+        await respond(interaction, lambda: commands.voice_status(context(interaction)))
 
     @tree.command(name="privacy", description="Show active privacy and consent controls.", guild=guild_scope)
     async def privacy(interaction):
@@ -312,13 +521,16 @@ async def run_live(settings, *, guild_id: int | None, sync_commands: bool) -> in
     async def stop(interaction):
         await respond(interaction, lambda: commands.stop(context(interaction)), visible=True)
 
-    @tree.command(name="ask", description="Send a prompt when response mode is manual.", guild=guild_scope)
+    @tree.command(
+        name="ask",
+        description="Send a typed request and speak the reply in Discord voice.",
+        guild=guild_scope,
+    )
     async def ask(interaction, prompt: str):
         await respond(
             interaction,
             lambda: commands.ask(context(interaction), prompt),
             visible=True,
-            defer=True,
         )
 
     @tree.command(name="clear-history", description="Clear this channel's in-memory chat history.", guild=guild_scope)
@@ -336,13 +548,27 @@ async def run_live(settings, *, guild_id: int | None, sync_commands: bool) -> in
             if before_id == current and after_id != current:
                 await asyncio.to_thread(session.router.drop_user, int(member.id))
             return
+        if after_id is not None and after_id == commands.transition_channel_id:
+            gateway.note_channel_moved(after_id)
+            return
         if after_id is not None and after_id != current:
             if adapter.channel_allowed(after_id):
-                await session.clear_audio_buffers()
-                await session.clear_history()
-                commands.current_channel_id = after_id
+                await watchdog.stop()
+                adapter.consent.deactivate(announce=False)
+                await adapter.stop_receive()
+                await session.close()
                 gateway.note_channel_moved(after_id)
-                privacy_safe_log("bot_moved", {"from_channel": current, "to_channel": after_id})
+                try:
+                    await session.start()
+                except Exception as exc:  # noqa: BLE001 - leave safely after failed reset
+                    privacy_safe_log("bot_move_reset_failed", {"error_type": type(exc).__name__})
+                    await adapter.leave()
+                    commands.synchronize_session_channel(None)
+                else:
+                    commands.synchronize_session_channel(after_id)
+                    privacy_safe_log(
+                        "bot_moved", {"from_channel": current, "to_channel": after_id}
+                    )
             else:
                 privacy_safe_log("bot_moved_disallowed", {"channel_id": after_id})
                 await watchdog.stop()
@@ -352,7 +578,7 @@ async def run_live(settings, *, guild_id: int | None, sync_commands: bool) -> in
             if not settings.discordtalk_discord_auto_reconnect:
                 await watchdog.stop()
                 await session.close()
-                commands.current_channel_id = None
+                commands.synchronize_session_channel(None)
 
     @client.event
     async def on_ready() -> None:
@@ -386,6 +612,16 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--sync-commands", action="store_true", help="Connect only to sync slash commands")
     parser.add_argument("--guild-id", type=int, default=None, help="Override guild for command scope")
     parser.add_argument("--verbose", action="store_true", help="Enable privacy-safe operational logs")
+    parser.add_argument(
+        "--voice-debug",
+        action="store_true",
+        help="Enable privacy-safe receive/VAD/queue diagnostics without transcript contents",
+    )
+    parser.add_argument(
+        "--debug-transcripts",
+        action="store_true",
+        help="Temporarily include transcript text in private host logs",
+    )
     return parser
 
 
@@ -393,7 +629,17 @@ def main(argv: list[str] | None = None) -> int:
     from discordtalk.core.config import get_settings
 
     args = _build_parser().parse_args(argv)
-    logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING)
+    logging.basicConfig(
+        level=(
+            logging.INFO
+            if args.verbose or args.voice_debug or args.debug_transcripts
+            else logging.WARNING
+        )
+    )
+    if args.voice_debug:
+        print("Discord voice diagnostics enabled (audio, transcripts, prompts, and token hidden).")
+    if args.debug_transcripts:
+        print("WARNING: transcript debug logging is enabled; do not share the host logs.")
     settings = get_settings()
     guild_id, errors = _configuration(settings, args.guild_id)
     if args.dry_run or args.check_config:
@@ -408,11 +654,27 @@ def main(argv: list[str] | None = None) -> int:
     if not settings.discord_token:
         print("Configuration error: DISCORDTALK_DISCORD_TOKEN is required.", file=sys.stderr)
         return 2
+    instance_lock = DiscordTalkInstanceLock(int(guild_id or 0))
+    if not instance_lock.acquire():
+        print(
+            "DiscordTalk is already running for this server. Stop the existing bot process first.",
+            file=sys.stderr,
+        )
+        return 3
     try:
-        return asyncio.run(run_live(settings, guild_id=guild_id, sync_commands=args.sync_commands))
+        return asyncio.run(
+            run_live(
+                settings,
+                guild_id=guild_id,
+                sync_commands=args.sync_commands,
+                debug_transcripts=args.debug_transcripts,
+            )
+        )
     except KeyboardInterrupt:
         print("\nDiscordTalk stopped; voice buffers and history cleared.")
         return 0
+    finally:
+        instance_lock.release()
 
 
 if __name__ == "__main__":

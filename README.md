@@ -9,7 +9,7 @@ Modular **local voice assistant** and **Discord voice-channel** framework.
 
 Clone it, change the persona, and run your own assistant without renaming the codebase.
 
-> Milestones 1–4 are implemented: the local pipeline also runs in allowlisted Discord voice
+> Milestones 1–4 are implemented: the local pipeline also runs in guild-restricted Discord voice
 > channels with explicit activation, per-user buffering, and in-memory Discord playback.
 
 ## Features
@@ -197,15 +197,40 @@ discordtalk-discord
 ```
 
 Configure the bot and private test server first using
-[`docs/DISCORD_SETUP.md`](docs/DISCORD_SETUP.md). The bot joins only a configured allowlisted
-channel. It receives nothing until someone in that voice channel uses `/activate`, which posts a
-visible announcement. Use `/ignore-me` for an in-memory per-user opt-out and `/unignore-me` to
-reverse it. `/deactivate` stops new audio processing; `/leave` also clears PCM and the channel's
-bounded conversation history.
+[`docs/DISCORD_SETUP.md`](docs/DISCORD_SETUP.md). A guild ID is required. Leave the channel
+allowlist empty to permit any voice channel in that guild, or provide comma-separated IDs for
+strict channel restriction. `/join` follows the caller between permitted channels and leaves
+listening off after a move. Wait for `/join`'s completed response before using `/activate`.
+All slash commands defer immediately and serialize voice-session transitions, so slow model/session
+startup cannot expire the Discord interaction or expose partially initialized connection state.
+It receives nothing until someone in the current voice channel uses
+`/activate`, which posts a visible announcement and attaches the Discord receive sink. Use
+`/ignore-me` for an in-memory per-user opt-out and `/unignore-me` to reverse it. `/deactivate`
+stops the receive sink and new audio processing; `/leave` also clears PCM and the channel's bounded
+conversation history.
 
 Available commands: `/join`, `/leave`, `/activate`, `/deactivate`, `/status`, `/privacy`,
-`/ignore-me`, `/unignore-me`, `/stop`, and `/clear-history`. In optional `manual` response mode,
-`/ask prompt:<text>` is the only response trigger; voice transcripts do not call the LLM.
+`/voice-status`, `/ignore-me`, `/unignore-me`, `/stop`, `/ask`, and `/clear-history`. `/ask
+prompt:<text>` is always available while connected and speaks through Discord, making it the typed
+diagnostic for Ollama → Kokoro → Discord playback. In optional `manual` response mode, voice
+transcripts do not call the LLM, so `/ask` is the only response trigger.
+
+Run the bot with `--voice-debug` for privacy-safe receive, decoder, VAD, queue, and playback
+diagnostics. Transcript text, encoded/decoded audio, prompts, generated speech, and the token stay
+excluded. `--debug-transcripts` is a separate explicit temporary opt-in and should only be used
+with private host logs.
+
+Only one DiscordTalk process may connect to a configured guild at a time; a per-guild process lock
+rejects duplicate launches before Discord login. discord.py exclusively owns voice WebSocket
+reconnects. Close code `4006` means the voice session is no longer valid, so discord.py performs a
+fresh voice handshake and DiscordTalk replaces the old receive sink after that handshake completes.
+The receive watchdog repairs only the sink and never races discord.py by creating another voice
+client. `/voice-status` exposes reconnect ownership, close code, voice/DAVE generations, and the
+active voice-client count without secrets or media content.
+
+Silero uses the supported `silero-vad==6.2.1` package. Its weights load once per bot process;
+separate speakers receive independent streaming state cloned from that one in-memory model, and
+completed turns reset state without reloading the model.
 
 ## Configuration
 
@@ -239,8 +264,8 @@ Available commands: `/join`, `/leave`, `/activate`, `/deactivate`, `/status`, `/
 | `DISCORDTALK_TTS_DEVICE` | `auto` | `auto`, `cuda`, `cpu`, or `mps` |
 | `DISCORDTALK_TTS_SAMPLE_RATE` | `24000` | Fixed Kokoro output rate |
 | `DISCORDTALK_DISCORD_TOKEN` | _(empty)_ | Secret bot token; never logged |
-| `DISCORDTALK_DISCORD_GUILD_ID` | _(empty)_ | Optional guild-scoped command development ID |
-| `DISCORDTALK_DISCORD_ALLOWED_CHANNEL_IDS` | _(empty)_ | Required voice-channel allowlist |
+| `DISCORDTALK_DISCORD_GUILD_ID` | _(empty)_ | Required private-server guild restriction and command scope |
+| `DISCORDTALK_DISCORD_ALLOWED_CHANNEL_IDS` | _(empty)_ | Optional strict channel list; empty permits any voice channel in the configured guild |
 | `DISCORDTALK_DISCORD_RECEIVE_ENABLED` | `true` | Enable the receive sink after join |
 | `DISCORDTALK_DISCORD_MAX_CONCURRENT_TURNS` | `2` | Small ASR worker count |
 | `DISCORDTALK_DISCORD_PACKET_QUEUE_SIZE` | `250` | Bounded decoded-packet ingress queue |
