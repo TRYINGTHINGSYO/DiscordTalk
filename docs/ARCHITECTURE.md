@@ -22,7 +22,7 @@ DiscordTalk
 └── Plugins         extension registry (memory, tools, … — not shipped yet)
 ```
 
-## Pipeline (local, milestone 1)
+## Pipeline (local, milestones 1-2)
 
 ```text
 Microphone (sounddevice, mono PCM16 @ 48 kHz)
@@ -39,9 +39,13 @@ Clear audio buffer immediately
         ↓
 Wake-name policy (default persona: Avalin)
         ↓
-LLM → TTS  (stub in mic mode for now)
+Bounded in-memory history (system + recent turns)
         ↓
-Local speakers
+OpenAI-compatible local LLM (streamed)
+        ↓
+TTS gate (disabled by default; opt-in tone stub until milestone 3)
+        ↓
+Local speakers (only when TTS is enabled)
 ```
 
 ## Package layout
@@ -56,7 +60,7 @@ Local speakers
 | `src/discordtalk/adapters/` | `discord`, `terminal` |
 | `src/discordtalk/plugins/` | `Plugin` ABC + registry |
 | `config/persona.yaml` | Default Avalin persona |
-| `config/prompts.yaml` | Reserved prompt fragments |
+| `config/prompts.yaml` | Shared system-prompt behavior |
 | `scripts/check_environment.py` | Host prerequisite checker |
 
 ## Design rules
@@ -73,6 +77,24 @@ Local speakers
 
 `DISCORDTALK_RESPONSE_MODE=wake_name` — the persona only answers when addressed ("Avalin, ..."). Modes: `manual`, `wake_name`, `conversation`, `always` (testing only).
 
+The matched wake name is removed before request construction. A wake name with no remaining
+request is ignored with `empty_after_wake_name`, so no LLM call is made.
+
+### Local LLM (milestone 2)
+
+`OpenAICompatibleLLM` sends Chat Completions requests and consumes SSE streaming chunks. The same
+provider supports Ollama, LM Studio, llama.cpp server, and KoboldCpp when each exposes an
+OpenAI-compatible `/v1` API. Provider aliases resolve to the same implementation; the recommended
+setting is `DISCORDTALK_LLM_PROVIDER=openai-compatible`.
+
+`ConversationSession` owns the active system prompt and recent user/assistant turns. The system
+prompt is composed from `config/persona.yaml` and `config/prompts.yaml`. Turn history is bounded by
+`DISCORDTALK_LLM_HISTORY_MAX_MESSAGES`, never serialized, cleared explicitly by the CLI at exit,
+and can be cleared during the active session with `--clear-history`.
+
+Streaming remains exposed as `Iterator[LLMChunk]`; terminal output consumes chunks now, and a future
+TTS worker can consume the same chunks or sentence boundaries without changing provider backends.
+
 ### Privacy-first
 
 - Raw audio storage: **off**
@@ -81,6 +103,7 @@ Local speakers
 - Channel allowlist required for Discord join
 - Activation announcement required
 - Temporary buffers deleted after ASR
+- Conversation history exists only in memory and is cleared on application exit
 
 ### Plugins
 
@@ -102,7 +125,7 @@ No stock plugins yet — registry only.
 ## Implementation milestones
 
 1. Local microphone → Silero VAD → faster-whisper (**done**)
-2. Transcription → Ollama response
+2. Transcription → OpenAI-compatible local LLM response (**done**)
 3. Ollama → local TTS playback
 4. Discord joins and plays a test sound
 5. Discord receives one user's audio

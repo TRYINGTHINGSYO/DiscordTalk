@@ -33,16 +33,14 @@ def _normalize(text: str) -> str:
 def strip_wake_name(text: str, wake_names: list[str]) -> str:
     """Remove the first wake-name mention, leaving the residual question/command."""
     cleaned = text.strip()
-    lowered = cleaned.lower()
     for name in sorted(wake_names, key=len, reverse=True):
-        needle = name.lower()
-        idx = lowered.find(needle)
-        if idx == -1:
+        match = re.search(rf"(?<!\w){re.escape(name)}(?!\w)", cleaned, re.IGNORECASE)
+        if match is None:
             continue
-        before = cleaned[:idx].rstrip(" ,.-:")
-        after = cleaned[idx + len(name) :].lstrip(" ,.-:")
+        before = cleaned[: match.start()].rstrip(" ,.-:")
+        after = cleaned[match.end() :].lstrip(" ,.-:")
         residual = f"{before} {after}".strip(" ,.-:")
-        return residual or cleaned
+        return residual
     return cleaned
 
 
@@ -75,20 +73,35 @@ class ResponsePolicy:
             return ResponseDecision(DecisionAction.IGNORE, "empty_transcript", "")
 
         if self.mode is ResponseMode.ALWAYS:
-            return ResponseDecision(DecisionAction.RESPOND, "always_mode", text)
+            cleaned = (
+                strip_wake_name(text, self.wake_names)
+                if mentions_wake_name(text, self.wake_names)
+                else text
+            )
+            if not cleaned:
+                return ResponseDecision(DecisionAction.IGNORE, "empty_after_wake_name", "")
+            return ResponseDecision(DecisionAction.RESPOND, "always_mode", cleaned)
 
         if self.mode is ResponseMode.MANUAL:
             return ResponseDecision(DecisionAction.WAIT_MANUAL, "manual_mode", text)
 
         if self.mode is ResponseMode.CONVERSATION:
             if self.conversation_active or mentions_wake_name(text, self.wake_names):
-                cleaned = strip_wake_name(text, self.wake_names)
+                cleaned = (
+                    strip_wake_name(text, self.wake_names)
+                    if mentions_wake_name(text, self.wake_names)
+                    else text
+                )
+                if not cleaned:
+                    return ResponseDecision(DecisionAction.IGNORE, "empty_after_wake_name", "")
                 return ResponseDecision(DecisionAction.RESPOND, "conversation_mode", cleaned)
             return ResponseDecision(DecisionAction.IGNORE, "conversation_inactive", text)
 
         # Default: wake_name
         if mentions_wake_name(text, self.wake_names):
             cleaned = strip_wake_name(text, self.wake_names)
+            if not cleaned:
+                return ResponseDecision(DecisionAction.IGNORE, "empty_after_wake_name", "")
             return ResponseDecision(DecisionAction.RESPOND, "wake_name_match", cleaned)
         return ResponseDecision(DecisionAction.IGNORE, "no_wake_name", text)
 

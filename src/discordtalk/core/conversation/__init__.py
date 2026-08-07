@@ -14,10 +14,16 @@ from discordtalk.core.conversation.policy import (
     mentions_wake_name,
     strip_wake_name,
 )
+from discordtalk.core.conversation.session import (
+    ConversationSession,
+    TurnResult,
+    respond_to_transcript,
+)
 
 __all__ = [
     "AudioUtterance",
     "ChatMessage",
+    "ConversationSession",
     "DecisionAction",
     "EventKind",
     "PipelineEvent",
@@ -26,6 +32,8 @@ __all__ = [
     "SpeakerRef",
     "Transcript",
     "TranscriptSegment",
+    "TurnResult",
     "mentions_wake_name",
+    "respond_to_transcript",
     "strip_wake_name",
 ]

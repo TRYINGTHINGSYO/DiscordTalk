@@ -60,13 +60,17 @@ class Settings(BaseSettings):
     discordtalk_asr_language: str = "en"
 
     # LLM
-    discordtalk_llm_provider: str = "ollama"
-    discordtalk_llm_base_url: str = "http://127.0.0.1:11434"
+    discordtalk_llm_provider: str = "openai-compatible"
+    discordtalk_llm_base_url: str = "http://127.0.0.1:11434/v1"
     discordtalk_llm_model: str = "qwen3:8b"
+    discordtalk_llm_api_key: str = "local"
+    discordtalk_llm_timeout_seconds: float = 60.0
     discordtalk_llm_temperature: float = 0.7
-    discordtalk_llm_max_tokens: int = 512
+    discordtalk_llm_max_tokens: int = 300
+    discordtalk_llm_history_max_messages: int = 12
 
     # TTS
+    discordtalk_tts_enabled: bool = False
     discordtalk_tts_provider: str = "kokoro"
     discordtalk_tts_voice: str = "af_heart"
     discordtalk_tts_sample_rate: int = 24_000
@@ -83,6 +87,7 @@ class Settings(BaseSettings):
 
     # Paths
     discordtalk_persona_path: Path = Path("config/persona.yaml")
+    discordtalk_prompts_path: Path = Path("config/prompts.yaml")
     discordtalk_data_dir: Path = Path("data")
     discordtalk_models_dir: Path = Path("models")
 
@@ -131,13 +136,51 @@ def get_settings() -> Settings:
 
 
 def load_persona(path: Path | None = None) -> dict:
+    persona_path = path or get_settings().discordtalk_persona_path
+    return _load_yaml_mapping(persona_path, "Persona")
+
+
+def load_prompts(path: Path | None = None) -> dict:
+    prompts_path = path or get_settings().discordtalk_prompts_path
+    return _load_yaml_mapping(prompts_path, "Prompts")
+
+
+def load_system_prompt(
+    persona_path: Path | None = None,
+    prompts_path: Path | None = None,
+) -> str:
+    """Compose the active system prompt from persona and shared prompt configuration."""
+    persona = load_persona(persona_path)
+    prompts = load_prompts(prompts_path)
+    parts: list[str] = []
+    persona_prompt = persona.get("system_prompt")
+    if isinstance(persona_prompt, str) and persona_prompt.strip():
+        parts.append(persona_prompt.strip())
+    shared_prompt = prompts.get("system_prompt")
+    if isinstance(shared_prompt, str) and shared_prompt.strip():
+        parts.append(shared_prompt.strip())
+    fragments = prompts.get("system_prompt_fragments", [])
+    if isinstance(fragments, list):
+        parts.extend(
+            fragment.strip()
+            for fragment in fragments
+            if isinstance(fragment, str) and fragment.strip()
+        )
+    if not parts:
+        raise ValueError("No system prompt was found in persona.yaml or prompts.yaml.")
+    return "\n\n".join(parts)
+
+
+def _load_yaml_mapping(path: Path, label: str) -> dict:
     import yaml
 
-    persona_path = path or get_settings().discordtalk_persona_path
-    with persona_path.open(encoding="utf-8") as handle:
-        data = yaml.safe_load(handle) or {}
+    try:
+        with path.open(encoding="utf-8") as handle:
+            data = yaml.safe_load(handle) or {}
+    except OSError as exc:
+        raise ValueError(f"Could not read {label.lower()} file {path}: {exc}") from exc
     if not isinstance(data, dict):
-        raise ValueError(f"Persona file must be a mapping: {persona_path}")
+        raise TypeError(f"{label} file must be a mapping: {path}")
     return data
 
 

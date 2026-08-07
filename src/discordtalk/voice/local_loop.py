@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable
 
+from discordtalk.core.conversation.events import SpeakerRef, Transcript
+from discordtalk.core.conversation.policy import DecisionAction, ResponsePolicy
+from discordtalk.core.conversation.session import ConversationSession, respond_to_transcript
+from discordtalk.core.privacy.policy import PrivacyPolicy
 from discordtalk.providers.asr.base import ASRProvider
+from discordtalk.providers.llm.base import LLMError, LLMProvider
+from discordtalk.providers.tts.base import AudioChunk, TTSProvider
+from discordtalk.providers.vad.base import VADProvider
 from discordtalk.voice.capture import TurnCollector
 from discordtalk.voice.io import (
     AudioInput,
@@ -13,17 +20,11 @@ from discordtalk.voice.io import (
     pcm16_bytes_to_f32,
     resample_linear,
 )
-from discordtalk.core.conversation.events import SpeakerRef, Transcript
-from discordtalk.core.conversation.policy import DecisionAction, ResponsePolicy
-from discordtalk.providers.llm.base import LLMProvider
-from discordtalk.core.privacy.policy import PrivacyPolicy
-from discordtalk.providers.tts.base import AudioChunk, TTSProvider
-from discordtalk.providers.vad.base import VADProvider
-
 
 OnTranscript = Callable[[Transcript], None]
 OnDecision = Callable[[str, str], None]  # action, detail
 AudioSink = Callable[[AudioChunk], None]
+LLMChunkSink = Callable[[str], None]
 
 
 @dataclass
@@ -55,7 +56,11 @@ class LocalMicSession:
         config: LocalMicConfig | None = None,
         on_audio: AudioSink | None = None,
         on_transcript: OnTranscript | None = None,
+        on_llm_chunk: LLMChunkSink | None = None,
         speaker: SpeakerRef | None = None,
+        conversation: ConversationSession | None = None,
+        stream_llm: bool = True,
+        tts_enabled: bool = False,
     ) -> None:
         self.microphone = microphone
         self.vad = vad
@@ -67,6 +72,10 @@ class LocalMicSession:
         self.config = config or LocalMicConfig()
         self.on_audio = on_audio
         self.on_transcript = on_transcript
+        self.on_llm_chunk = on_llm_chunk
+        self.conversation = conversation or ConversationSession()
+        self.stream_llm = stream_llm
+        self.tts_enabled = tts_enabled
         self.speaker = speaker or SpeakerRef(
             user_id="local",
             display_name="You",
@@ -92,10 +101,14 @@ class LocalMicSession:
                 if not pcm_in:
                     continue
                 self._handle_block(pcm_in)
+        except KeyboardInterrupt:
+            self._stop = True
+            raise
         finally:
-            leftover = self.collector.force_finalize()
-            if leftover is not None:
-                self._handle_utterance(leftover)
+            if not self._stop:
+                leftover = self.collector.force_finalize()
+                if leftover is not None:
+                    self._handle_utterance(leftover)
             self.microphone.stop()
             self.collector.clear()
 
@@ -124,9 +137,7 @@ class LocalMicSession:
         try:
             transcript = self.asr.transcribe(utterance)
         finally:
-            if self.privacy.delete_buffers_after_asr:
-                utterance.clear_audio()
-            elif not self.privacy.store_raw_audio:
+            if self.privacy.delete_buffers_after_asr or not self.privacy.store_raw_audio:
                 utterance.clear_audio()
 
         if self.on_transcript is not None:
@@ -150,17 +161,41 @@ class LocalMicSession:
             return
 
         print(f"  [policy] respond ({decision.reason})")
-        from discordtalk.core.conversation.events import ChatMessage
+        printed = False
 
-        history = [
-            ChatMessage(
-                role="user",
-                content=decision.cleaned_text,
-                speaker_id=transcript.speaker.user_id,
+        def emit(piece: str) -> None:
+            nonlocal printed
+            if self.on_llm_chunk is not None:
+                self.on_llm_chunk(piece)
+                return
+            if not printed:
+                print("  [llm] ", end="", flush=True)
+                printed = True
+            print(piece, end="", flush=True)
+
+        try:
+            result = respond_to_transcript(
+                transcript=transcript,
+                policy=self.policy,
+                session=self.conversation,
+                provider=self.llm,
+                decision=decision,
+                stream=self.stream_llm,
+                on_chunk=emit,
             )
-        ]
-        reply = self.llm.chat(history)
-        print(f"  [llm] {reply}")
+        except LLMError as exc:
+            if printed:
+                print()
+            print(f"  [llm] error: {exc}")
+            return
+        if printed:
+            print()
+        reply = result.reply
+        if not reply:
+            print(f"  [policy] ignore ({result.decision.reason})")
+            return
+        if not self.tts_enabled:
+            return
         audio = self.tts.synthesize(reply)
         if self.on_audio is not None and audio.pcm16_mono:
             self.on_audio(audio)

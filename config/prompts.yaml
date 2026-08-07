@@ -1,2 +1,4 @@
-# Optional shared prompt fragments for DiscordTalk (persona lives in persona.yaml).
-# Reserved for future system/tool prompt composition.
+# Shared behavior appended to the active persona's system prompt.
+system_prompt: |
+  Treat each request as part of the current in-memory conversation only.
+  Never claim to remember conversations from earlier application sessions.
