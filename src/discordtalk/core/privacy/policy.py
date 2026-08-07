@@ -26,9 +26,11 @@ class ConsentState:
     transcription_active: bool = False
     ignored_user_ids: set[int] = field(default_factory=set)
     announced_at: float | None = None
+    activation_channel_id: int | None = None
 
-    def activate(self, *, announce: bool = True) -> str | None:
+    def activate(self, *, announce: bool = True, channel_id: int | None = None) -> str | None:
         self.transcription_active = True
+        self.activation_channel_id = channel_id
         self.announced_at = monotonic()
         if announce:
             return (
@@ -39,6 +41,7 @@ class ConsentState:
 
     def deactivate(self, *, announce: bool = True) -> str | None:
         self.transcription_active = False
+        self.activation_channel_id = None
         if announce:
             return "Avalin transcription is now **inactive**."
         return None

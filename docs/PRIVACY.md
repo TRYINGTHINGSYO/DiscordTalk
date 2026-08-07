@@ -1,0 +1,29 @@
+# DiscordTalk privacy and consent
+
+DiscordTalk's Discord voice path is opt-in for each connected session. Joining a channel does not
+start transcription. A user in the same allowlisted voice channel must run `/activate`; by default
+the bot posts a visible listening announcement. `/deactivate` stops new processing and clears all
+partial user audio buffers.
+
+## Data lifecycle
+
+- Bot, self, ignored-user, inactive-session, and non-allowlisted packets are rejected before any
+  VAD or audio buffer sees them.
+- Each user has a separate in-memory PCM buffer. Finalized audio is cleared immediately after ASR,
+  including failed or rejected turns.
+- Transcripts are passed directly to response policy and are never written to disk or included in
+  operational logs.
+- Recent user/assistant turns live only in one bounded `ConversationSession` for the current voice
+  channel. `/clear-history`, `/leave`, and process shutdown clear them.
+- Kokoro PCM remains in memory, is serialized through one playback worker, and is cleared after
+  playback or cancellation.
+- The ignore list exists only for the current process. `/ignore-me` also discards any partial audio
+  already buffered for that user; `/unignore-me` opts back in.
+
+Host logs may contain event names, numeric user/guild/channel identifiers, queue depths, durations,
+latencies, provider state, and exception type names. They must not contain bot tokens, transcript
+text, prompts, generated replies, PCM, or secrets. Transcript debug logging is deliberately absent.
+
+DiscordTalk is not a recorder: it creates no audio files, transcript files, database rows, or cloud
+uploads. Server administrators should still tell members what the bot does and comply with the
+laws and Discord rules applicable to their community.

@@ -33,6 +33,8 @@ class SpeakerRef:
     user_id: str
     display_name: str = ""
     source: str = "unknown"  # "discord" | "local_mic"
+    guild_id: str | None = None
+    channel_id: str | None = None
 
 
 @dataclass(slots=True)

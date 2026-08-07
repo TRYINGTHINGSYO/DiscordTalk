@@ -9,8 +9,8 @@ Modular **local voice assistant** and **Discord voice-channel** framework.
 
 Clone it, change the persona, and run your own assistant without renaming the codebase.
 
-> Milestones 1–3 are implemented for the local path: microphone → Silero VAD → faster-whisper → local OpenAI-compatible LLM → Kokoro speech.
-> Discord voice receive is not wired yet. See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+> Milestones 1–4 are implemented: the local pipeline also runs in allowlisted Discord voice
+> channels with explicit activation, per-user buffering, and in-memory Discord playback.
 
 ## Features
 
@@ -27,6 +27,8 @@ Clone it, change the persona, and run your own assistant without renaming the co
 - Swappable ASR / LLM / TTS / VAD providers
 - Minimal plugin registry (extensions not shipped yet)
 - Privacy-first defaults (no raw audio or transcript storage)
+- Experimental per-user Discord receive isolated behind a replaceable gateway
+- Slash commands for join/leave, consent, opt-out, status, stop, and history clearing
 
 ## Quick start (Windows)
 
@@ -47,7 +49,7 @@ cd C:\Users\Blake\source\discordtalk
 py -3.11 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -U pip
-pip install -e ".[dev,local,tts]"
+pip install -e ".[dev,local,tts,discord]"
 ```
 
 DiscordTalk's non-TTS paths still run on newer Python versions, but the official `kokoro==0.9.4`
@@ -80,6 +82,8 @@ python scripts\check_environment.py
 discordtalk-check --llm-only
 # TTS import/model/voice/speaker check (loads the model but does not speak):
 discordtalk-check --tts-only
+# Discord imports/config/Opus check (never connects; token is redacted):
+discordtalk-check --discord-only
 ```
 
 ### 5. Generate a real local AI reply
@@ -176,11 +180,32 @@ python -m apps.local_client.main --clear-history
 Conversation history contains only the system prompt and recent user/assistant messages in the
 current process. `--clear-history` clears the active session; all turn history is cleared on exit.
 
-### 8. Discord bot (dry-run only for now)
+### 8. Discord voice bot
 
 ```powershell
+# Validate provider selection and IDs without connecting (token optional):
 python -m apps.discord_bot.main --dry-run
+
+# Strict configuration check (requires token, but never connects):
+discordtalk-discord --check-config
+
+# Fast guild-scoped command sync, then exit:
+discordtalk-discord --sync-commands --guild-id 123456789012345678
+
+# Run the bot:
+discordtalk-discord
 ```
+
+Configure the bot and private test server first using
+[`docs/DISCORD_SETUP.md`](docs/DISCORD_SETUP.md). The bot joins only a configured allowlisted
+channel. It receives nothing until someone in that voice channel uses `/activate`, which posts a
+visible announcement. Use `/ignore-me` for an in-memory per-user opt-out and `/unignore-me` to
+reverse it. `/deactivate` stops new audio processing; `/leave` also clears PCM and the channel's
+bounded conversation history.
+
+Available commands: `/join`, `/leave`, `/activate`, `/deactivate`, `/status`, `/privacy`,
+`/ignore-me`, `/unignore-me`, `/stop`, and `/clear-history`. In optional `manual` response mode,
+`/ask prompt:<text>` is the only response trigger; voice transcripts do not call the LLM.
 
 ## Configuration
 
@@ -213,6 +238,15 @@ python -m apps.discord_bot.main --dry-run
 | `DISCORDTALK_TTS_SPEED` | `1.0` | Kokoro speed (`0.5`–`2.0`) |
 | `DISCORDTALK_TTS_DEVICE` | `auto` | `auto`, `cuda`, `cpu`, or `mps` |
 | `DISCORDTALK_TTS_SAMPLE_RATE` | `24000` | Fixed Kokoro output rate |
+| `DISCORDTALK_DISCORD_TOKEN` | _(empty)_ | Secret bot token; never logged |
+| `DISCORDTALK_DISCORD_GUILD_ID` | _(empty)_ | Optional guild-scoped command development ID |
+| `DISCORDTALK_DISCORD_ALLOWED_CHANNEL_IDS` | _(empty)_ | Required voice-channel allowlist |
+| `DISCORDTALK_DISCORD_RECEIVE_ENABLED` | `true` | Enable the receive sink after join |
+| `DISCORDTALK_DISCORD_MAX_CONCURRENT_TURNS` | `2` | Small ASR worker count |
+| `DISCORDTALK_DISCORD_PACKET_QUEUE_SIZE` | `250` | Bounded decoded-packet ingress queue |
+| `DISCORDTALK_DISCORD_TURN_QUEUE_SIZE` | `4` | Bounded finalized-turn FIFO; excess is dropped visibly |
+| `DISCORDTALK_DISCORD_RESPONSE_MODE` | `wake_name` | Discord response policy |
+| `DISCORDTALK_DISCORD_ANNOUNCE_LISTENING` | `true` | Post activation/deactivation notices |
 
 Persona: [`config/persona.yaml`](config/persona.yaml) (Avalin by default).
 
@@ -245,7 +279,7 @@ discordtalk/
 | LLM | `providers.llm` | `openai-compatible` (Ollama/LM Studio/llama.cpp/KoboldCpp), `echo_stub` |
 | TTS | `providers.tts` | `kokoro`, `tone_stub`, `disabled` (`qwen3_tts` is a placeholder) |
 | VAD | `providers.vad` | `silero`, `energy_stub` |
-| Discord | `adapters.discord` | placeholder gateway |
+| Discord | `adapters.discord` | `discord.py` + isolated `discord-ext-voice-recv` gateway |
 | Local I/O | `adapters.terminal` / `voice` | sounddevice |
 
 ## Tests
@@ -259,12 +293,9 @@ pytest
 1. Local mic → Silero VAD → faster-whisper (**done**)
 2. Transcription → OpenAI-compatible local LLM (**done**)
 3. Ollama → local Kokoro TTS (**done**)
-4. Discord join + test sound
-5. Receive one user's audio
-6. Per-user Discord VAD + transcription
-7. Wake-name policy in live Discord path
-8. Streamed Discord TTS
-9. Interrupts, consent, recovery
+4. Discord receive, per-user VAD/ASR, consent, wake policy, and streamed TTS (**done**)
+5. Microphone barge-in and stronger active-inference cancellation
+6. Additional platform adapters and provider quality upgrades
 
 ## Known limitations
 
@@ -273,7 +304,13 @@ pytest
 - Kokoro generation cannot yet be canceled mid-inference, but current/queued playback can be stopped.
 - Sentence splitting is conservative and strips common Markdown, not every possible markup construct.
 - Microphone barge-in is not implemented yet.
-- Discord voice receive is still scaffold-only.
+- Discord receive uses an alpha extension with no upstream stability guarantee; it is isolated so
+  it can be replaced and includes a receive-state watchdog.
+- One bot process currently owns one active Discord voice-channel session at a time.
+- The mocked Discord pipeline is verified, but a live Discord server test has not yet been
+  performed; complete the private-server checklist before treating the adapter as production-ready.
+- Active ASR, LLM, and Kokoro calls are best-effort cancellable only between calls; `/stop` always
+  cancels current Discord playback and queued speech.
 - History is intentionally process-local, so separate `--text` invocations do not share turns.
 - Health checks do not generate text or spoken audio and are not latency benchmarks.
 

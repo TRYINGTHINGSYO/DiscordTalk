@@ -22,8 +22,8 @@ dependencies = [
 
 [project.optional-dependencies]
 discord = [
-  "discord.py>=2.3",
-  "discord-ext-voice-recv>=0.4.2a",
+  "discord.py[voice]>=2.5,<3",
+  "discord-ext-voice-recv==0.5.2a179",
   "PyNaCl>=1.5",
 ]
 asr = [

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from time import monotonic
-from typing import Awaitable, Callable, Protocol
+from typing import Protocol
 
 from discordtalk.core.conversation.events import SpeakerRef
 from discordtalk.core.privacy.policy import ConsentState, SelfHearingGuard
@@ -15,8 +16,12 @@ from discordtalk.core.privacy.policy import ConsentState, SelfHearingGuard
 class DiscordAudioPacket:
     user_id: int
     display_name: str
-    pcm16_mono: bytes
+    pcm16: bytes
     sample_rate: int
+    channels: int = 2
+    guild_id: int | None = None
+    channel_id: int | None = None
+    is_bot: bool = False
     received_at: float = field(default_factory=monotonic)
 
 
@@ -88,6 +93,7 @@ class DiscordAdapter:
         self.allowed_channel_ids = allowed_channel_ids or []
         self.watchdog = VoiceRecvWatchdog()
         self._packet_handler: AudioPacketHandler | None = None
+        self.filtered_packets = 0
 
     def channel_allowed(self, channel_id: int) -> bool:
         if not self.allowed_channel_ids:
@@ -109,11 +115,25 @@ class DiscordAdapter:
 
         def _wrapped(packet: DiscordAudioPacket) -> None:
             self.watchdog.note_packet()
+            if packet.is_bot:
+                self.filtered_packets += 1
+                packet.pcm16 = b""
+                return
             if self.self_guard.should_ignore_user(packet.user_id):
+                self.filtered_packets += 1
+                packet.pcm16 = b""
                 return
             if not self.consent.transcription_active:
+                self.filtered_packets += 1
+                packet.pcm16 = b""
                 return
             if not self.consent.is_user_allowed(packet.user_id):
+                self.filtered_packets += 1
+                packet.pcm16 = b""
+                return
+            if packet.channel_id is not None and not self.channel_allowed(packet.channel_id):
+                self.filtered_packets += 1
+                packet.pcm16 = b""
                 return
             if handler is not None:
                 handler(packet)
@@ -125,6 +145,8 @@ class DiscordAdapter:
             user_id=str(packet.user_id),
             display_name=packet.display_name,
             source="discord",
+            guild_id=str(packet.guild_id) if packet.guild_id is not None else None,
+            channel_id=str(packet.channel_id) if packet.channel_id is not None else None,
         )
 
 
@@ -163,5 +185,9 @@ PLANNED_COMMANDS: tuple[tuple[str, str], ...] = (
     ("deactivate", "Disable transcription."),
     ("privacy", "Show privacy defaults and current consent state."),
     ("ignore-me", "Stop listening to your audio until you opt back in."),
+    ("unignore-me", "Allow your audio to be processed again."),
+    ("stop", "Stop current playback and clear queued speech."),
+    ("ask", "Send a request when Discord response mode is manual."),
+    ("clear-history", "Clear this channel's in-memory conversation history."),
     ("status", "Show mode, queue depth, and health."),
 )

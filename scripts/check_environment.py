@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.metadata
 import importlib.util
 import os
 import shutil
@@ -48,6 +49,77 @@ def check_ffmpeg() -> bool:
         return True
     _warn("ffmpeg not found on PATH (required for Discord audio encode/decode)")
     return False
+
+
+def check_discord(*, require_token: bool = True) -> bool:
+    """Validate Discord voice configuration and imports without making a connection."""
+    good = True
+    try:
+        from discordtalk.core.config import get_settings
+
+        settings = get_settings()
+        token_configured = bool(settings.discord_token)
+        if token_configured:
+            _ok("Discord token configured (redacted; value not displayed)")
+        elif require_token:
+            _fail("DISCORDTALK_DISCORD_TOKEN is not configured")
+            good = False
+        else:
+            _warn("Discord token not configured (value not displayed)")
+        try:
+            guild_id = settings.configured_discord_guild_id
+            if guild_id is None:
+                _warn("No Discord guild ID configured; slash commands will be global")
+            else:
+                _ok(f"Discord guild ID parses ({guild_id})")
+        except ValueError:
+            _fail("DISCORDTALK_DISCORD_GUILD_ID must be an integer")
+            good = False
+        try:
+            channels = settings.discord_allowed_channel_ids
+            if channels:
+                _ok(f"Discord voice allowlist parses ({len(channels)} channel(s))")
+            else:
+                _fail("Discord voice channel allowlist is empty")
+                good = False
+        except ValueError:
+            _fail("DISCORDTALK_DISCORD_ALLOWED_CHANNEL_IDS must contain integers")
+            good = False
+    except Exception as exc:  # noqa: BLE001 - checker reports malformed config safely
+        _fail(f"Discord configuration failed ({type(exc).__name__})")
+        return False
+
+    try:
+        import discord
+        from discord.ext import voice_recv  # noqa: F401
+
+        discord_version = importlib.metadata.version("discord.py")
+        recv_version = importlib.metadata.version("discord-ext-voice-recv")
+        _ok(f"discord.py {discord_version}")
+        _ok(f"discord-ext-voice-recv {recv_version} (experimental adapter isolated)")
+        try:
+            _encoder = discord.opus.Encoder()
+            _ok("Discord Opus encoder available")
+        except Exception as exc:  # noqa: BLE001 - native library availability varies
+            _fail(f"Discord Opus encoder unavailable ({type(exc).__name__})")
+            good = False
+    except (ImportError, importlib.metadata.PackageNotFoundError) as exc:
+        _fail(f'Discord voice packages unavailable ({exc}); install -e ".[discord]"')
+        good = False
+
+    if _has_module("nacl"):
+        try:
+            _ok(f"PyNaCl {importlib.metadata.version('PyNaCl')}")
+        except importlib.metadata.PackageNotFoundError:
+            _ok("PyNaCl import available")
+    else:
+        _fail("PyNaCl is not installed")
+        good = False
+
+    if not check_ffmpeg():
+        _warn("In-memory PCM playback does not invoke FFmpeg, but FFmpeg is recommended")
+    _ok("Discord check completed without connecting to Discord")
+    return good
 
 
 def check_local_llm() -> bool:
@@ -184,6 +256,7 @@ def check_optional_stack() -> None:
         "faster_whisper": "ASR (faster-whisper)",
         "torch": "Silero VAD (torch)",
         "discord": "Discord bot",
+        "discord.ext.voice_recv": "Discord per-user voice receive extension",
         "nacl": "PyNaCl (Discord voice)",
         "sounddevice": "Local mic/speakers",
         "yaml": "Persona config",
@@ -275,6 +348,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Only validate configured TTS, selected voice, and speaker output",
     )
+    target.add_argument(
+        "--discord-only",
+        action="store_true",
+        help="Validate Discord voice config/imports without connecting",
+    )
     args = parser.parse_args(argv)
 
     print("DiscordTalk environment check")
@@ -285,6 +363,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if check_local_llm() else 1
     if args.tts_only:
         return 0 if check_local_tts() else 1
+    if args.discord_only:
+        return 0 if check_discord(require_token=True) else 1
 
     ok = check_python()
     print("\nToolchain")
@@ -293,6 +373,7 @@ def main(argv: list[str] | None = None) -> int:
     ok = check_local_llm() and ok
     ok = check_local_tts() and ok
     check_cuda()
+    check_discord(require_token=False)
 
     print("\nPython packages")
     check_optional_stack()

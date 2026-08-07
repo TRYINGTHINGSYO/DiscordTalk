@@ -25,10 +25,22 @@ class Settings(BaseSettings):
         case_sensitive=False,
     )
 
-    # Discord
+    # Discord (DISCORDTALK_DISCORD_* is the supported Milestone 4 namespace)
     discord_bot_token: str = ""
     discord_guild_id: str = ""
     discordtalk_allowed_channel_ids: str = ""
+    discordtalk_discord_token: str = ""
+    discordtalk_discord_guild_id: str = ""
+    discordtalk_discord_allowed_channel_ids: str = ""
+    discordtalk_discord_command_prefix: str = "!"
+    discordtalk_discord_auto_reconnect: bool = True
+    discordtalk_discord_receive_enabled: bool = True
+    discordtalk_discord_max_concurrent_turns: int = 2
+    discordtalk_discord_packet_queue_size: int = 250
+    discordtalk_discord_turn_queue_size: int = 4
+    discordtalk_discord_response_mode: ResponseMode = ResponseMode.WAKE_NAME
+    discordtalk_discord_announce_listening: bool = True
+    discordtalk_discord_watchdog_timeout_seconds: float = 20.0
 
     # Policy
     discordtalk_response_mode: ResponseMode = ResponseMode.WAKE_NAME
@@ -117,6 +129,23 @@ class Settings(BaseSettings):
             for part in self.discordtalk_allowed_channel_ids.split(",")
             if part.strip()
         ]
+
+    @property
+    def discord_token(self) -> str:
+        """Return the supported token, accepting the legacy scaffold name."""
+        return self.discordtalk_discord_token or self.discord_bot_token
+
+    @property
+    def configured_discord_guild_id(self) -> int | None:
+        value = (self.discordtalk_discord_guild_id or self.discord_guild_id).strip()
+        return int(value) if value else None
+
+    @property
+    def discord_allowed_channel_ids(self) -> list[int]:
+        value = self.discordtalk_discord_allowed_channel_ids.strip()
+        if not value:
+            return self.allowed_channel_ids
+        return [int(part.strip()) for part in value.split(",") if part.strip()]
 
     @property
     def cache_dir(self) -> Path:
