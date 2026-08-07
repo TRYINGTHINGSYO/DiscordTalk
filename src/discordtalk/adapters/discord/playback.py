@@ -45,6 +45,10 @@ class DiscordPlaybackController:
     def queue_depth(self) -> int:
         return self.queue.qsize()
 
+    @property
+    def is_busy(self) -> bool:
+        return self.self_guard.speaking or self.queue_depth > 0
+
     async def start(self) -> None:
         if self._worker is None or self._worker.done():
             self._closed = False
@@ -59,6 +63,11 @@ class DiscordPlaybackController:
         if not cleaned or self._closed or response_id != self._response_id:
             return
         await self.queue.put(SpeechItem(response_id, cleaned))
+        if self.on_diagnostic is not None:
+            self.on_diagnostic(
+                "tts_queued",
+                {"playback_queue_depth": self.queue_depth},
+            )
 
     async def wait_until_idle(self) -> None:
         await self.queue.join()
@@ -96,28 +105,52 @@ class DiscordPlaybackController:
                 if item.response_id != self._response_id:
                     continue
                 synthesis_started = monotonic()
+                if self.on_diagnostic is not None:
+                    self.on_diagnostic(
+                        "tts_started",
+                        {"playback_queue_depth": self.queue_depth},
+                    )
                 audio = await asyncio.to_thread(self.provider.synthesize, item.text)
                 if not audio.pcm16_mono:
                     raise TTSError("TTS provider generated empty audio.")
                 synthesis_ms = round((monotonic() - synthesis_started) * 1000)
+                if self.on_diagnostic is not None:
+                    self.on_diagnostic(
+                        "tts_completed",
+                        {
+                            "tts_latency_ms": synthesis_ms,
+                            "playback_queue_depth": self.queue_depth,
+                        },
+                    )
                 if item.response_id != self._response_id:
                     audio.pcm16_mono = b""
                     continue
                 self.self_guard.mark_speaking(True)
                 playback_started = monotonic()
+                if self.on_diagnostic is not None:
+                    self.on_diagnostic(
+                        "discord_playback_started",
+                        {"playback_queue_depth": self.queue_depth},
+                    )
                 try:
                     await self.gateway.play_pcm16(audio.pcm16_mono, audio.sample_rate)
                 finally:
                     audio.pcm16_mono = b""
                     self.self_guard.mark_speaking(False)
                 if self.on_diagnostic is not None:
+                    playback_ms = round((monotonic() - playback_started) * 1000)
+                    self.on_diagnostic(
+                        "discord_playback_completed",
+                        {
+                            "playback_latency_ms": playback_ms,
+                            "playback_queue_depth": self.queue_depth,
+                        },
+                    )
                     self.on_diagnostic(
                         "speech_played",
                         {
                             "tts_latency_ms": synthesis_ms,
-                            "playback_latency_ms": round(
-                                (monotonic() - playback_started) * 1000
-                            ),
+                            "playback_latency_ms": playback_ms,
                         },
                     )
             except asyncio.CancelledError:

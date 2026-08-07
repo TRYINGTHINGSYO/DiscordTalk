@@ -15,6 +15,7 @@ from discordtalk.voice.capture import TurnCollector
 from discordtalk.voice.io import f32_to_pcm16_bytes, pcm16_bytes_to_f32, resample_linear
 
 VADFactory = Callable[[], VADProvider]
+DiagnosticSink = Callable[[str, dict[str, object]], None]
 
 
 def downmix_pcm16(pcm16: bytes, channels: int) -> np.ndarray:
@@ -62,12 +63,17 @@ class PerUserAudioRouter:
         output_sample_rate: int = 16_000,
         max_utterance_s: float = 20.0,
         min_speech_ms: int = 250,
+        on_diagnostic: DiagnosticSink | None = None,
     ) -> None:
         self.vad_factory = vad_factory
         self.output_sample_rate = output_sample_rate
         self.max_utterance_s = max_utterance_s
         self.min_speech_ms = min_speech_ms
+        self.on_diagnostic = on_diagnostic
         self._users: dict[int, _UserAudioState] = {}
+        self._speaker_packet_counts: dict[int, int] = {}
+        self.finalized_turn_count = 0
+        self._vad_load_error_type: str | None = None
         self._lock = RLock()
 
     @property
@@ -75,9 +81,27 @@ class PerUserAudioRouter:
         with self._lock:
             return tuple(self._users)
 
+    @property
+    def speaker_packet_counts(self) -> dict[int, int]:
+        with self._lock:
+            return dict(self._speaker_packet_counts)
+
+    @property
+    def silero_model_load_count(self) -> int:
+        return int(getattr(self.vad_factory, "model_load_count", 0))
+
     def _new_state(self, packet: DiscordAudioPacket) -> _UserAudioState:
         vad = self.vad_factory()
         vad.load()
+        if self.on_diagnostic is not None:
+            self.on_diagnostic(
+                "vad_stream_ready",
+                {
+                    "user_id": packet.user_id,
+                    "provider": vad.name,
+                    "silero_model_load_count": self.silero_model_load_count,
+                },
+            )
         speaker = SpeakerRef(
             user_id=str(packet.user_id),
             display_name=packet.display_name,
@@ -97,10 +121,24 @@ class PerUserAudioRouter:
 
     def feed(self, packet: DiscordAudioPacket) -> AudioUtterance | None:
         with self._lock:
+            if self._vad_load_error_type is not None:
+                return None
             state = self._users.get(packet.user_id)
             if state is None:
-                state = self._new_state(packet)
+                try:
+                    state = self._new_state(packet)
+                except Exception as exc:
+                    self._vad_load_error_type = type(exc).__name__
+                    if self.on_diagnostic is not None:
+                        self.on_diagnostic(
+                            "vad_load_failed",
+                            {"error_type": self._vad_load_error_type},
+                        )
+                    raise
                 self._users[packet.user_id] = state
+            self._speaker_packet_counts[packet.user_id] = (
+                self._speaker_packet_counts.get(packet.user_id, 0) + 1
+            )
             pcm_asr = discord_pcm_to_asr(
                 packet.pcm16,
                 input_sample_rate=packet.sample_rate,
@@ -109,7 +147,40 @@ class PerUserAudioRouter:
             )
             audio = pcm16_bytes_to_f32(pcm_asr)
             result = state.vad.process(audio, self.output_sample_rate)
-            return state.collector.feed(pcm_asr, result)
+            if result.speech_started and self.on_diagnostic is not None:
+                self.on_diagnostic(
+                    "speech_started",
+                    {
+                        "user_id": packet.user_id,
+                        "guild_id": packet.guild_id,
+                        "channel_id": packet.channel_id,
+                    },
+                )
+            utterance = state.collector.feed(pcm_asr, result)
+            if utterance is not None or result.discarded_short:
+                state.vad.reset()
+            if utterance is not None and self.on_diagnostic is not None:
+                self.finalized_turn_count += 1
+                self.on_diagnostic(
+                    "speech_ended",
+                    {
+                        "user_id": packet.user_id,
+                        "guild_id": packet.guild_id,
+                        "channel_id": packet.channel_id,
+                        "duration_ms": round(utterance.duration_s * 1000),
+                    },
+                )
+                self.on_diagnostic(
+                    "turn_finalized",
+                    {
+                        "user_id": packet.user_id,
+                        "duration_ms": round(utterance.duration_s * 1000),
+                        "finalized_turn_count": self.finalized_turn_count,
+                    },
+                )
+            elif utterance is not None:
+                self.finalized_turn_count += 1
+            return utterance
 
     def drop_user(self, user_id: int) -> None:
         with self._lock:
@@ -117,8 +188,10 @@ class PerUserAudioRouter:
             if state is not None:
                 state.clear()
                 state.vad.unload()
+            self._speaker_packet_counts.pop(user_id, None)
 
     def clear(self) -> None:
         with self._lock:
             for user_id in tuple(self._users):
                 self.drop_user(user_id)
+            self._speaker_packet_counts.clear()

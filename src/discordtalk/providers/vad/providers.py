@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
+from threading import Lock
+
 import numpy as np
 
 from discordtalk.providers.vad.base import VADConfig, VADProvider, VADResult, VADState, register_vad
@@ -10,11 +13,53 @@ from discordtalk.providers.vad.base import VADConfig, VADProvider, VADResult, VA
 _SILERO_WINDOW_16K = 512
 
 
+class _SileroModelPool:
+    """Load Silero weights once and clone only its stateful streaming wrapper."""
+
+    def __init__(self) -> None:
+        self._base_model = None
+        self._load_error: Exception | None = None
+        self._lock = Lock()
+        self.model_load_count = 0
+
+    def create_stream_model(self):
+        base_model = self._load_base_model()
+        model = deepcopy(base_model)
+        model.eval()
+        reset = getattr(model, "reset_states", None)
+        if callable(reset):
+            reset()
+        return model
+
+    def _load_base_model(self):
+        with self._lock:
+            if self._base_model is not None:
+                return self._base_model
+            if self._load_error is not None:
+                raise RuntimeError("Silero model loading previously failed.") from self._load_error
+            try:
+                from silero_vad import load_silero_vad
+            except ImportError as exc:
+                raise ImportError(
+                    "silero-vad is required. Install with: pip install -e \".[vad]\""
+                ) from exc
+            try:
+                model = load_silero_vad()
+            except Exception as exc:
+                self._load_error = exc
+                raise
+            model.eval()
+            self._base_model = model
+            self.model_load_count += 1
+            return model
+
+
 class SileroVAD(VADProvider):
     name = "silero"
 
-    def __init__(self, config: VADConfig) -> None:
+    def __init__(self, config: VADConfig, *, model_pool: _SileroModelPool | None = None) -> None:
         self.config = config
+        self._model_pool = model_pool or _SileroModelPool()
         self._model = None
         self._pending = np.zeros(0, dtype=np.float32)
         self._in_speech = False
@@ -24,24 +69,25 @@ class SileroVAD(VADProvider):
     def load(self) -> None:
         if self._model is not None:
             return
-        try:
-            import torch  # type: ignore
-        except ImportError as exc:
-            raise ImportError(
-                "torch is required for Silero VAD. Install with: pip install -e \".[vad]\""
-            ) from exc
-        self._model, _utils = torch.hub.load(
-            repo_or_dir="snakers4/silero-vad",
-            model="silero_vad",
-            trust_repo=True,
-        )
-        self._model.eval()
+        self._model = self._model_pool.create_stream_model()
+
+    def fork(self) -> SileroVAD:
+        """Return independent recurrent state backed by the same loaded weights."""
+        return type(self)(self.config, model_pool=self._model_pool)
+
+    @property
+    def model_load_count(self) -> int:
+        return self._model_pool.model_load_count
 
     def unload(self) -> None:
         self._model = None
         self.reset()
 
     def reset(self) -> None:
+        if self._model is not None:
+            reset = getattr(self._model, "reset_states", None)
+            if callable(reset):
+                reset()
         self._pending = np.zeros(0, dtype=np.float32)
         self._in_speech = False
         self._speech_samples = 0

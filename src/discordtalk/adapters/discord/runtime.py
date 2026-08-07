@@ -74,6 +74,7 @@ class DiscordVoiceSession:
         packet_queue_size: int = 250,
         turn_queue_size: int = 4,
         playback_queue_size: int = 4,
+        debug_transcripts: bool = False,
         on_diagnostic: Callable[[str, dict[str, object]], None] = privacy_safe_log,
     ) -> None:
         self.adapter = adapter
@@ -86,6 +87,7 @@ class DiscordVoiceSession:
         self.conversation = conversation
         self.tts_enabled = tts_enabled
         self.max_concurrent_turns = max(1, max_concurrent_turns)
+        self.debug_transcripts = debug_transcripts
         self.packet_queue: asyncio.Queue[DiscordAudioPacket | None] = asyncio.Queue(
             maxsize=max(1, packet_queue_size)
         )
@@ -216,6 +218,13 @@ class DiscordVoiceSession:
                     "queue_depth": self.turn_queue.qsize(),
                 },
             )
+            self.on_diagnostic(
+                "asr_queued",
+                {
+                    "user_id": packet.user_id if packet is not None else utterance.speaker.user_id,
+                    "asr_queue_depth": self.turn_queue.qsize(),
+                },
+            )
         except asyncio.QueueFull:
             utterance.clear_audio()
             self.dropped_turns += 1
@@ -242,12 +251,30 @@ class DiscordVoiceSession:
 
     async def _transcribe_turn(self, queued: _QueuedTurn) -> None:
         started = monotonic()
+        self.on_diagnostic(
+            "asr_started",
+            {
+                "user_id": queued.utterance.speaker.user_id,
+                "sequence": queued.sequence,
+                "turn_queue_depth": self.turn_queue.qsize(),
+            },
+        )
         try:
             transcript = await asyncio.to_thread(self.asr.transcribe, queued.utterance)
+            latency_ms = round((monotonic() - started) * 1000)
             result = _TranscribedTurn(
                 sequence=queued.sequence,
                 transcript=transcript,
-                latency_ms=round((monotonic() - started) * 1000),
+                latency_ms=latency_ms,
+            )
+            self.on_diagnostic(
+                "asr_completed",
+                {
+                    "user_id": queued.utterance.speaker.user_id,
+                    "sequence": queued.sequence,
+                    "asr_latency_ms": latency_ms,
+                    "turn_queue_depth": self.turn_queue.qsize(),
+                },
             )
         except Exception as exc:  # noqa: BLE001 - preserve FIFO after a failed ASR call
             result = _TranscribedTurn(
@@ -305,6 +332,11 @@ class DiscordVoiceSession:
         )
 
     async def _respond_to_transcript(self, transcript: Transcript, asr_latency_ms: int) -> None:
+        if self.debug_transcripts:
+            self.on_diagnostic(
+                "transcript_debug",
+                {"user_id": transcript.speaker.user_id, "text": transcript.text},
+            )
         decision = self.policy.decide(transcript)
         self.on_diagnostic(
             "policy_decision",
@@ -315,9 +347,28 @@ class DiscordVoiceSession:
                 "asr_latency_ms": asr_latency_ms,
             },
         )
+        self.on_diagnostic(
+            (
+                "wake_name_accepted"
+                if decision.action is DecisionAction.RESPOND and decision.cleaned_text
+                else "wake_name_rejected"
+            ),
+            {
+                "user_id": transcript.speaker.user_id,
+                "reason": decision.reason,
+                "turn_queue_depth": self.turn_queue.qsize(),
+            },
+        )
         if decision.action is not DecisionAction.RESPOND or not decision.cleaned_text:
             self.processed_turns += 1
             return
+        self.on_diagnostic(
+            "llm_queued",
+            {
+                "user_id": transcript.speaker.user_id,
+                "turn_queue_depth": self.turn_queue.qsize(),
+            },
+        )
         async with self._llm_lock:
             await self._generate_and_speak(decision.cleaned_text)
         self.processed_turns += 1
@@ -338,6 +389,13 @@ class DiscordVoiceSession:
 
         try:
             llm_started = monotonic()
+            self.on_diagnostic(
+                "llm_started",
+                {
+                    "turn_queue_depth": self.turn_queue.qsize(),
+                    "playback_queue_depth": self.playback.queue_depth,
+                },
+            )
             await asyncio.to_thread(
                 self.conversation.generate,
                 self.llm,

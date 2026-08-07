@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
-from typing import Callable
 
 import numpy as np
 
@@ -73,3 +73,26 @@ def create_vad(provider: str, config: VADConfig) -> VADProvider:
         known = ", ".join(sorted(_REGISTRY)) or "(none registered)"
         raise KeyError(f"Unknown VAD provider '{provider}'. Known: {known}") from exc
     return factory(config)
+
+
+class SharedVADFactory:
+    """Create independent stream state while sharing provider-level model assets."""
+
+    def __init__(self, provider: str, config: VADConfig) -> None:
+        self.provider = provider
+        self.config = config
+        self._prototype = create_vad(provider, config)
+
+    def __call__(self) -> VADProvider:
+        fork = getattr(self._prototype, "fork", None)
+        if callable(fork):
+            return fork()
+        return create_vad(self.provider, self.config)
+
+    @property
+    def model_load_count(self) -> int:
+        return int(getattr(self._prototype, "model_load_count", 0))
+
+
+def create_vad_factory(provider: str, config: VADConfig) -> SharedVADFactory:
+    return SharedVADFactory(provider, config)
