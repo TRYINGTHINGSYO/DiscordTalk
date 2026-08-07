@@ -83,6 +83,57 @@ def check_local_llm() -> bool:
     return False
 
 
+def check_local_tts() -> bool:
+    """Load the configured TTS model/voice and validate output without speaking."""
+    provider = None
+    try:
+        import sounddevice as sd
+
+        from discordtalk.core.config import get_settings
+        from discordtalk.providers.tts import TTSConfig, create_tts
+
+        settings = get_settings()
+        provider = create_tts(
+            settings.discordtalk_tts_provider,
+            TTSConfig(
+                voice=settings.discordtalk_tts_voice,
+                speed=settings.discordtalk_tts_speed,
+                sample_rate=settings.discordtalk_tts_sample_rate,
+                device=settings.discordtalk_tts_device,
+                model="hexgrad/Kokoro-82M",
+            ),
+        )
+        provider.validate_voice(settings.discordtalk_tts_voice)
+        speaker_device = settings.discordtalk_speaker_device
+        try:
+            speaker_device = int(speaker_device) if speaker_device else None
+        except ValueError:
+            pass
+        sd.check_output_settings(
+            device=speaker_device,
+            channels=1,
+            dtype="float32",
+            samplerate=settings.discordtalk_tts_sample_rate,
+        )
+        provider.load()
+        status = provider.check_health()
+        if not status.ready:
+            _fail(f"Local TTS not ready ({status.detail})")
+            return False
+        _ok(
+            f"Local TTS ready ({status.provider}, voice={status.voice or 'n/a'}, "
+            f"device={status.device or 'n/a'}; no speech generated)"
+        )
+        _ok("Speaker output configuration available")
+        return True
+    except Exception as exc:  # noqa: BLE001 - checker reports import/config/device failures
+        _fail(f"Local TTS health check failed ({exc})")
+        return False
+    finally:
+        if provider is not None:
+            provider.unload()
+
+
 def check_cuda() -> None:
     try:
         from discordtalk.providers.asr.device import cuda_device_count, resolve_asr_device
@@ -97,7 +148,7 @@ def check_cuda() -> None:
             _ok(f"CUDA devices for ASR: {count} (resolved {device}/{compute})")
         else:
             _warn(f"No CUDA for ASR - will use {device}/{compute}")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - checker must survive optional CUDA failures
         _warn(f"ASR device probe failed ({exc})")
 
     if _has_module("torch"):
@@ -120,8 +171,11 @@ def check_portaudio() -> None:
 
         devices = sd.query_devices()
         inputs = [d for d in devices if int(d.get("max_input_channels", 0)) > 0]
-        _ok(f"sounddevice/PortAudio OK ({len(inputs)} input device(s))")
-    except Exception as exc:
+        outputs = [d for d in devices if int(d.get("max_output_channels", 0)) > 0]
+        _ok(
+            f"sounddevice/PortAudio OK ({len(inputs)} input, {len(outputs)} output device(s))"
+        )
+    except Exception as exc:  # noqa: BLE001 - checker must survive PortAudio failures
         _warn(f"sounddevice/PortAudio probe failed ({exc})")
 
 
@@ -136,6 +190,7 @@ def check_optional_stack() -> None:
         "pydantic": "Settings",
         "httpx": "OpenAI-compatible LLM client",
         "ctranslate2": "CTranslate2 (faster-whisper backend)",
+        "kokoro": "Kokoro local TTS",
     }
     for mod, label in modules.items():
         if _has_module(mod):
@@ -149,7 +204,7 @@ def check_privacy_defaults() -> bool:
         from discordtalk.core.config import get_settings
 
         settings = get_settings()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - checker reports malformed local configuration
         _fail(f"Could not load settings: {exc}")
         return False
 
@@ -194,6 +249,8 @@ def check_paths() -> None:
         "src/discordtalk/voice/local_loop.py",
         "src/discordtalk/providers/asr/device.py",
         "src/discordtalk/providers/llm/providers.py",
+        "src/discordtalk/providers/tts/providers.py",
+        "src/discordtalk/voice/playback.py",
         "src/discordtalk/core/conversation/session.py",
         "src/discordtalk/plugins/base.py",
         "src/discordtalk/adapters/terminal/__init__.py",
@@ -207,10 +264,16 @@ def check_paths() -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="DiscordTalk environment checker")
-    parser.add_argument(
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument(
         "--llm-only",
         action="store_true",
         help="Only probe the configured local LLM models endpoint",
+    )
+    target.add_argument(
+        "--tts-only",
+        action="store_true",
+        help="Only validate configured TTS, selected voice, and speaker output",
     )
     args = parser.parse_args(argv)
 
@@ -220,12 +283,15 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.llm_only:
         return 0 if check_local_llm() else 1
+    if args.tts_only:
+        return 0 if check_local_tts() else 1
 
     ok = check_python()
     print("\nToolchain")
     check_ffmpeg()
     check_portaudio()
     ok = check_local_llm() and ok
+    ok = check_local_tts() and ok
     check_cuda()
 
     print("\nPython packages")

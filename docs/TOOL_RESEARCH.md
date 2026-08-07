@@ -64,7 +64,21 @@ OpenAI-style SSE `data:` chunks and accumulates the final assistant turn in memo
 
 ## TTS
 
-Primary (speed first): **Kokoro 82M**
+Primary (speed first): **Hexgrad Kokoro 82M**, using the official Python distribution
+`kokoro==0.9.4` and model repository `hexgrad/Kokoro-82M`.
+
+- Upstream package/model: https://huggingface.co/hexgrad/Kokoro-82M
+- Upstream implementation: https://github.com/hexgrad/kokoro
+- Output: 24 kHz mono audio
+- Default voice: `af_heart` (American English, upstream grade A)
+- Device: `auto` selects CUDA through PyTorch when available, otherwise CPU
+- Compatibility: package metadata currently requires Python >=3.10,<3.13
+- Integration: `KPipeline(lang_code="a", device=...)`, sentence-sized calls at speed `1.0`
+- Privacy: PCM is converted directly in memory and never passed through a WAV file
+
+The local stream feeds a bounded FIFO serviced by one synthesis/playback worker. This prevents
+overlapping speech while allowing the LLM to continue producing later sentences. Playback and the
+queue can be canceled; Kokoro model inference itself is not yet preemptible.
 
 Later quality upgrades:
 

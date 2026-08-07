@@ -22,7 +22,7 @@ DiscordTalk
 └── Plugins         extension registry (memory, tools, … — not shipped yet)
 ```
 
-## Pipeline (local, milestones 1-2)
+## Pipeline (local, milestones 1-3)
 
 ```text
 Microphone (sounddevice, mono PCM16 @ 48 kHz)
@@ -41,11 +41,13 @@ Wake-name policy (default persona: Avalin)
         ↓
 Bounded in-memory history (system + recent turns)
         ↓
-OpenAI-compatible local LLM (streamed)
+OpenAI-compatible local LLM (streamed deltas)
         ↓
-TTS gate (disabled by default; opt-in tone stub until milestone 3)
+Sentence boundary accumulator + Markdown cleanup
         ↓
-Local speakers (only when TTS is enabled)
+Bounded FIFO → one Kokoro synthesis/playback worker
+        ↓
+Local speakers (sounddevice, serialized and interruptible)
 ```
 
 ## Package layout
@@ -92,8 +94,24 @@ prompt is composed from `config/persona.yaml` and `config/prompts.yaml`. Turn hi
 `DISCORDTALK_LLM_HISTORY_MAX_MESSAGES`, never serialized, cleared explicitly by the CLI at exit,
 and can be cleared during the active session with `--clear-history`.
 
-Streaming remains exposed as `Iterator[LLMChunk]`; terminal output consumes chunks now, and a future
-TTS worker can consume the same chunks or sentence boundaries without changing provider backends.
+Streaming remains exposed as `Iterator[LLMChunk]`. Terminal output and the sentence accumulator
+consume the same deltas, while `ConversationSession` commits the complete assistant text after the
+stream finishes.
+
+### Local TTS (milestone 3)
+
+`KokoroTTS` uses the official `kokoro==0.9.4` package with `hexgrad/Kokoro-82M`, 24 kHz mono
+output, and `af_heart` by default. `SentenceChunker` emits completed sentences during LLM
+generation, strips common Markdown, and flushes the last partial sentence. `PlaybackController`
+owns a bounded queue and exactly one worker, so synthesis and blocking `sounddevice` playback never
+overlap. It exposes `cancel()` and `clear_queue()` for future barge-in.
+
+The complete assistant response is still accumulated by the conversation session; speech chunking
+does not alter history. Generated PCM exists only in an `AudioChunk`, is cleared after playback,
+and is never written to disk. Wake-name rejection occurs before the TTS controller is started.
+
+Provider selection is explicit: `kokoro` is real speech, `tone_stub` is the opt-in test beep, and
+`disabled` is a no-op. `--no-tts` bypasses provider loading and calls entirely.
 
 ### Privacy-first
 
@@ -104,6 +122,7 @@ TTS worker can consume the same chunks or sentence boundaries without changing p
 - Activation announcement required
 - Temporary buffers deleted after ASR
 - Conversation history exists only in memory and is cleared on application exit
+- Generated speech remains memory-only and PCM buffers are cleared after playback
 
 ### Plugins
 
@@ -126,7 +145,7 @@ No stock plugins yet — registry only.
 
 1. Local microphone → Silero VAD → faster-whisper (**done**)
 2. Transcription → OpenAI-compatible local LLM response (**done**)
-3. Ollama → local TTS playback
+3. Ollama → local Kokoro TTS playback (**done**)
 4. Discord joins and plays a test sound
 5. Discord receives one user's audio
 6. Per-user VAD and transcription on Discord
@@ -141,5 +160,5 @@ No stock plugins yet — registry only.
 | Turn detection | 0.5-0.9 s |
 | Transcription | 0.2-0.8 s |
 | LLM first sentence | 0.5-1.5 s |
-| TTS first audio | 0.2-0.8 s |
+| TTS first audio | 0.2-1.5 s after first complete sentence (hardware dependent) |
 | **Perceived response** | **~1.4-4.0 s** |

@@ -73,8 +73,9 @@ class Settings(BaseSettings):
     discordtalk_tts_enabled: bool = False
     discordtalk_tts_provider: str = "kokoro"
     discordtalk_tts_voice: str = "af_heart"
+    discordtalk_tts_speed: float = 1.0
     discordtalk_tts_sample_rate: int = 24_000
-    discordtalk_tts_device: str = "cpu"
+    discordtalk_tts_device: str = "auto"
 
     # Local devices
     discordtalk_mic_device: str | None = None

@@ -11,7 +11,7 @@ from discordtalk.core.conversation.session import ConversationSession, respond_t
 from discordtalk.core.privacy.policy import PrivacyPolicy
 from discordtalk.providers.asr.base import ASRProvider
 from discordtalk.providers.llm.base import LLMError, LLMProvider
-from discordtalk.providers.tts.base import AudioChunk, TTSProvider
+from discordtalk.providers.tts.base import AudioChunk, TTSError, TTSProvider
 from discordtalk.providers.vad.base import VADProvider
 from discordtalk.voice.capture import TurnCollector
 from discordtalk.voice.io import (
@@ -20,6 +20,7 @@ from discordtalk.voice.io import (
     pcm16_bytes_to_f32,
     resample_linear,
 )
+from discordtalk.voice.playback import PlaybackController, SentenceChunker
 
 OnTranscript = Callable[[Transcript], None]
 OnDecision = Callable[[str, str], None]  # action, detail
@@ -61,6 +62,7 @@ class LocalMicSession:
         conversation: ConversationSession | None = None,
         stream_llm: bool = True,
         tts_enabled: bool = False,
+        playback: PlaybackController | None = None,
     ) -> None:
         self.microphone = microphone
         self.vad = vad
@@ -76,6 +78,7 @@ class LocalMicSession:
         self.conversation = conversation or ConversationSession()
         self.stream_llm = stream_llm
         self.tts_enabled = tts_enabled
+        self.playback = playback
         self.speaker = speaker or SpeakerRef(
             user_id="local",
             display_name="You",
@@ -162,9 +165,21 @@ class LocalMicSession:
 
         print(f"  [policy] respond ({decision.reason})")
         printed = False
+        chunker = SentenceChunker() if self.tts_enabled and self.playback is not None else None
+        playback_ready = False
+        if self.tts_enabled and self.playback is not None:
+            try:
+                self.playback.start()
+                self.playback.begin_response()
+                playback_ready = True
+            except TTSError as exc:
+                print(f"  [tts] error: {exc}")
 
         def emit(piece: str) -> None:
             nonlocal printed
+            if playback_ready and chunker is not None:
+                for sentence in chunker.feed(piece):
+                    self.playback.enqueue(sentence)
             if self.on_llm_chunk is not None:
                 self.on_llm_chunk(piece)
                 return
@@ -184,6 +199,8 @@ class LocalMicSession:
                 on_chunk=emit,
             )
         except LLMError as exc:
+            if playback_ready and self.playback is not None:
+                self.playback.cancel()
             if printed:
                 print()
             print(f"  [llm] error: {exc}")
@@ -195,6 +212,17 @@ class LocalMicSession:
             print(f"  [policy] ignore ({result.decision.reason})")
             return
         if not self.tts_enabled:
+            return
+        if self.playback is not None:
+            if not playback_ready or chunker is None:
+                return
+            partial = chunker.flush()
+            if partial:
+                self.playback.enqueue(partial)
+            try:
+                self.playback.wait_until_idle()
+            except TTSError as exc:
+                print(f"  [tts] error: {exc}")
             return
         audio = self.tts.synthesize(reply)
         if self.on_audio is not None and audio.pcm16_mono:

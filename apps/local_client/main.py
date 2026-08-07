@@ -1,4 +1,4 @@
-"""Local text or microphone client with real local LLM replies and stub TTS."""
+"""Local text or microphone client with streamed local LLM and TTS replies."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ def build_local_stack(
     *,
     stub_asr: bool = False,
     stub_llm: bool = False,
-    stub_tts: bool = True,
+    stub_tts: bool = False,
     asr_model: str | None = None,
     asr_language: str | None = None,
     mic_device: int | str | None = None,
@@ -37,6 +37,10 @@ def build_local_stack(
     llm_base_url: str | None = None,
     llm_model: str | None = None,
     llm_timeout: float | None = None,
+    tts_provider: str | None = None,
+    tts_voice: str | None = None,
+    tts_speed: float | None = None,
+    tts_device: str | None = None,
 ):
     from discordtalk.core.config import (
         ensure_runtime_dirs,
@@ -86,7 +90,12 @@ def build_local_stack(
     asr_name = "echo_stub" if stub_asr else settings.discordtalk_asr_provider
     vad_name = "energy_stub" if stub_asr else settings.discordtalk_vad_provider
     llm_name = "echo_stub" if stub_llm else settings.discordtalk_llm_provider
-    tts_name = "tone_stub" if stub_tts else settings.discordtalk_tts_provider
+    tts_name = "tone_stub" if stub_tts else (tts_provider or settings.discordtalk_tts_provider)
+    selected_tts_voice = tts_voice or settings.discordtalk_tts_voice
+    selected_tts_speed = (
+        tts_speed if tts_speed is not None else settings.discordtalk_tts_speed
+    )
+    selected_tts_device = tts_device or settings.discordtalk_tts_device
 
     resolved_device, resolved_compute = resolve_asr_device(
         settings.discordtalk_asr_device,
@@ -127,16 +136,17 @@ def build_local_stack(
     tts = create_tts(
         tts_name,
         TTSConfig(
-            voice=settings.discordtalk_tts_voice,
+            voice=selected_tts_voice,
+            speed=selected_tts_speed,
             sample_rate=settings.discordtalk_tts_sample_rate,
-            device=settings.discordtalk_tts_device,
-            model=settings.discordtalk_tts_provider,
+            device=selected_tts_device,
+            model="hexgrad/Kokoro-82M",
         ),
     )
 
     speaker = SoundDeviceSpeaker(
         sample_rate=settings.discordtalk_tts_sample_rate,
-        device=settings.discordtalk_speaker_device,
+        device=_parse_device(settings.discordtalk_speaker_device),
     )
     block = max(1, int(settings.discordtalk_input_sample_rate * 0.02))
     mic = SoundDeviceMicrophone(
@@ -177,6 +187,10 @@ def build_local_stack(
         "history_max_messages": settings.discordtalk_llm_history_max_messages,
         "system_prompt": system_prompt,
         "tts_provider": tts_name,
+        "tts_voice": selected_tts_voice,
+        "tts_speed": selected_tts_speed,
+        "tts_device": selected_tts_device,
+        "tts_queue_size": settings.discordtalk_tts_queue_size,
     }
     return settings, mic, speaker, asr, vad, llm, tts, policy, privacy, meta
 
@@ -190,12 +204,38 @@ def _new_conversation(meta: dict):
     )
 
 
-def _resolve_tts_enabled(settings, *, no_tts: bool, stub_tts: bool) -> bool:
+def _resolve_tts_enabled(
+    settings,
+    *,
+    no_tts: bool,
+    stub_tts: bool,
+    tts_provider: str | None = None,
+    offline_stub: bool = False,
+) -> bool:
     if no_tts:
         return False
     if stub_tts:
         return True
+    selected_provider = tts_provider or getattr(settings, "discordtalk_tts_provider", "")
+    if selected_provider in {"disabled", "none", "noop"}:
+        return False
+    if tts_provider is not None:
+        return True
+    if offline_stub:
+        return False
     return bool(settings.discordtalk_tts_enabled)
+
+
+def _print_voices(tts, meta: dict) -> int:
+    voices = tts.list_voices()
+    print(f"DiscordTalk TTS voices ({meta['tts_provider']}):")
+    if not voices:
+        print("  This provider does not expose selectable voices.")
+        return 0
+    for voice in voices:
+        marker = " (selected)" if voice == meta["tts_voice"] else ""
+        print(f"  {voice}{marker}")
+    return 0
 
 
 def _print_devices() -> int:
@@ -236,7 +276,10 @@ def _run_mic_dry_run(meta: dict, settings, *, tts_enabled: bool) -> int:
         f"base_url={meta['llm_base_url']} timeout={meta['llm_timeout']}s"
     )
     print(f"  history_max_messages={meta['history_max_messages']} (memory-only)")
-    print(f"  tts={meta['tts_provider']} enabled={tts_enabled}")
+    print(
+        f"  tts={meta['tts_provider']} enabled={tts_enabled} voice={meta['tts_voice']} "
+        f"speed={meta['tts_speed']} device={meta['tts_device']}"
+    )
     print("Dry-run OK.")
     return 0
 
@@ -258,6 +301,7 @@ def _run_mic_session(
     tts_enabled: bool,
 ) -> int:
     from discordtalk.voice.local_loop import LocalMicConfig, LocalMicSession
+    from discordtalk.voice.playback import PlaybackController
 
     conversation = _new_conversation(meta)
     if clear_history:
@@ -274,13 +318,25 @@ def _run_mic_session(
     )
     print(f"  vad={meta['vad_provider']} silence_ms={meta['silence_ms']}")
     print(f"  llm={meta['llm_provider']} model={meta['llm_model']} stream={stream_llm}")
-    print(f"  tts={meta['tts_provider']} enabled={tts_enabled}")
+    print(
+        f"  tts={meta['tts_provider']} enabled={tts_enabled} voice={meta['tts_voice']} "
+        f"speed={meta['tts_speed']} device={meta['tts_device']}"
+    )
     print(
         f"  store_raw_audio={settings.discordtalk_store_raw_audio} "
         f"store_transcripts={settings.discordtalk_store_transcripts}"
     )
     print("Loading VAD + ASR (first run may download models)...")
 
+    playback = (
+        PlaybackController(
+            provider=tts,
+            output=speaker,
+            queue_size=meta.get("tts_queue_size", 4),
+        )
+        if tts_enabled
+        else None
+    )
     session = LocalMicSession(
         microphone=mic,
         vad=vad,
@@ -296,23 +352,16 @@ def _run_mic_session(
             max_utterance_s=meta["max_utterance_s"],
             min_speech_ms=meta["min_speech_ms"],
         ),
-        on_audio=(
-            (lambda chunk: speaker.play(chunk.pcm16_mono, chunk.sample_rate))
-            if tts_enabled
-            else None
-        ),
         conversation=conversation,
         stream_llm=stream_llm,
         tts_enabled=tts_enabled,
+        playback=playback,
     )
 
     try:
         vad.load()
         asr.load()
         llm.load()
-        if tts_enabled:
-            tts.load()
-            speaker.start()
         if hasattr(asr, "resolved_device") and asr.resolved_device:
             print(f"  ASR loaded on {asr.resolved_device} ({asr.resolved_compute_type})")
         print(
@@ -323,11 +372,12 @@ def _run_mic_session(
     except KeyboardInterrupt:
         print("\nStopping DiscordTalk...")
         session.request_stop()
+        if playback is not None:
+            playback.cancel()
     finally:
         conversation.close()
-        if tts_enabled:
-            speaker.stop()
-            tts.unload()
+        if playback is not None:
+            playback.stop(cancel=True)
         llm.unload()
         asr.unload()
         vad.unload()
@@ -351,8 +401,11 @@ def _run_text_turn(
     tts_enabled: bool,
 ) -> int:
     from discordtalk.core.conversation.events import SpeakerRef, Transcript
+    from discordtalk.core.conversation.policy import DecisionAction
     from discordtalk.core.conversation.session import respond_to_transcript
     from discordtalk.providers.llm.base import LLMError
+    from discordtalk.providers.tts.base import TTSError
+    from discordtalk.voice.playback import PlaybackController, SentenceChunker
 
     conversation = _new_conversation(meta)
     if clear_history:
@@ -371,10 +424,28 @@ def _run_text_turn(
     print("DiscordTalk local client")
     print(f"  mode={settings.discordtalk_response_mode.value}")
     print(f"  llm={meta['llm_provider']} model={meta['llm_model']} stream={stream_llm}")
+    print(
+        f"  tts={meta.get('tts_provider', getattr(tts, 'name', 'unknown'))} "
+        f"enabled={tts_enabled}"
+    )
     printed_reply = False
+    playback = (
+        PlaybackController(
+            provider=tts,
+            output=speaker,
+            queue_size=meta.get("tts_queue_size", 4),
+        )
+        if tts_enabled
+        else None
+    )
+    chunker: SentenceChunker | None = None
+    tts_error: TTSError | None = None
 
     def emit(piece: str) -> None:
         nonlocal printed_reply
+        if playback is not None and playback.started and chunker is not None:
+            for sentence in chunker.feed(piece):
+                playback.enqueue(sentence)
         if not printed_reply:
             print("Avalin: ", end="", flush=True)
             printed_reply = True
@@ -382,20 +453,27 @@ def _run_text_turn(
 
     try:
         llm.load()
-        if tts_enabled:
-            tts.load()
-            speaker.start()
         transcript = Transcript(
             utterance_id="local-text",
             speaker=SpeakerRef(user_id="local", display_name="You", source="local_mic"),
             text=text,
         )
+        decision = policy.decide(transcript)
+        if decision.action is DecisionAction.RESPOND and playback is not None:
+            try:
+                playback.start()
+                playback.begin_response()
+                chunker = SentenceChunker()
+            except TTSError as exc:
+                tts_error = exc
+                print(f"TTS error: {exc}", file=sys.stderr)
         try:
             result = respond_to_transcript(
                 transcript=transcript,
                 policy=policy,
                 session=conversation,
                 provider=llm,
+                decision=decision,
                 stream=stream_llm,
                 on_chunk=emit,
             )
@@ -417,21 +495,29 @@ def _run_text_turn(
         if offline_stub and not tts_enabled:
             print("Offline stub dry-run OK.")
             return 0
-        if not tts_enabled:
+        if not tts_enabled or playback is None:
             return 0
-        audio = tts.synthesize(result.reply)
-        if audio.pcm16_mono:
-            try:
-                speaker.play(audio.pcm16_mono, audio.sample_rate)
-                print("Played stub TTS response.")
-            except Exception as exc:  # noqa: BLE001 - audio is not the milestone success condition
-                print(f"Stub TTS playback skipped: {exc}")
+        if tts_error is not None or not playback.started or chunker is None:
+            return 2
+        partial = chunker.flush()
+        if partial:
+            playback.enqueue(partial)
+        try:
+            metrics = playback.wait_until_idle()
+        except TTSError as exc:
+            print(f"TTS error: {exc}", file=sys.stderr)
+            return 2
+        if metrics.time_to_first_audio_s is not None and metrics.total_playback_s is not None:
+            print(
+                f"TTS: first audio {metrics.time_to_first_audio_s:.2f}s, "
+                f"complete {metrics.total_playback_s:.2f}s "
+                f"({metrics.chunks_played} chunk(s))."
+            )
         return 0
     finally:
         conversation.close()
-        if tts_enabled:
-            speaker.stop()
-            tts.unload()
+        if playback is not None:
+            playback.stop(cancel=sys.exc_info()[0] is not None)
         llm.unload()
 
 
@@ -465,6 +551,11 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="List available microphone input devices and exit",
     )
+    parser.add_argument(
+        "--list-voices",
+        action="store_true",
+        help="List voices supported by the selected TTS provider and exit",
+    )
     parser.add_argument("--device", type=str, default=None, help="Input device index or name")
     parser.add_argument("--asr-model", type=str, default=None, help="faster-whisper model id")
     parser.add_argument("--language", type=str, default=None, help="ASR language or 'auto'")
@@ -494,6 +585,20 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Explicitly play the tone stub after each LLM reply",
     )
     parser.add_argument(
+        "--tts-provider",
+        type=str,
+        default=None,
+        help="TTS provider: kokoro, tone_stub, or disabled",
+    )
+    parser.add_argument("--tts-voice", type=str, default=None, help="Kokoro voice id")
+    parser.add_argument("--tts-speed", type=float, default=None, help="Speech speed (0.5-2.0)")
+    parser.add_argument(
+        "--tts-device",
+        type=str,
+        default=None,
+        help="Kokoro inference device: auto, cpu, cuda, or mps",
+    )
+    parser.add_argument(
         "--clear-history",
         action="store_true",
         help="Clear recent turns in the current in-memory session",
@@ -503,15 +608,18 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     from discordtalk.providers.llm.base import LLMError
+    from discordtalk.providers.tts.base import TTSError
 
     args = _build_parser().parse_args(argv)
     try:
         if args.list_devices:
             return _print_devices()
+        if args.stub_tts and args.tts_provider is not None:
+            raise ValueError("--stub-tts cannot be combined with --tts-provider.")
         stack = build_local_stack(
             stub_asr=args.stub or not args.mic,
             stub_llm=args.stub,
-            stub_tts=True,
+            stub_tts=args.stub_tts,
             asr_model=args.asr_model,
             asr_language=args.language,
             mic_device=_parse_device(args.device),
@@ -520,12 +628,20 @@ def main(argv: list[str] | None = None) -> int:
             llm_base_url=args.llm_base_url,
             llm_model=args.llm_model,
             llm_timeout=args.llm_timeout,
+            tts_provider=args.tts_provider,
+            tts_voice=args.tts_voice,
+            tts_speed=args.tts_speed,
+            tts_device=args.tts_device,
         )
         settings, mic, speaker, asr, vad, llm, tts, policy, privacy, meta = stack
+        if args.list_voices:
+            return _print_voices(tts, meta)
         tts_enabled = _resolve_tts_enabled(
             settings,
             no_tts=args.no_tts,
             stub_tts=args.stub_tts,
+            tts_provider=args.tts_provider,
+            offline_stub=args.stub,
         )
         if args.mic:
             if args.dry_run:
@@ -566,6 +682,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     except LLMError as exc:
         print(f"LLM error: {exc}", file=sys.stderr)
+        return 2
+    except TTSError as exc:
+        print(f"TTS error: {exc}", file=sys.stderr)
         return 2
 
 
