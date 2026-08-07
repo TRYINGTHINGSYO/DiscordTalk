@@ -1,19 +1,19 @@
-"""TTS provider interface and registry."""
+"""TTS provider interface, errors, health information, and registry."""
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from typing import Callable
 
 
 @dataclass(slots=True)
 class TTSConfig:
     voice: str = "af_heart"
+    speed: float = 1.0
     sample_rate: int = 24_000
-    device: str = "cpu"
-    model: str = "kokoro"
+    device: str = "auto"
+    model: str = "hexgrad/Kokoro-82M"
 
 
 @dataclass(slots=True)
@@ -22,6 +22,43 @@ class AudioChunk:
     sample_rate: int
     text: str = ""
     final: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class TTSHealth:
+    ready: bool
+    provider: str
+    detail: str
+    voice: str
+    device: str
+
+
+class TTSError(RuntimeError):
+    """Base class for user-facing text-to-speech failures."""
+
+
+class TTSDependencyError(TTSError):
+    """The selected provider dependency cannot be imported."""
+
+
+class TTSLoadError(TTSError):
+    """The model or selected device could not be initialized."""
+
+
+class TTSVoiceError(TTSError):
+    """The selected voice is invalid or unavailable."""
+
+
+class TTSEmptyAudioError(TTSError):
+    """Synthesis completed without usable audio."""
+
+
+class TTSDeviceError(TTSError):
+    """The model or speaker device is unavailable."""
+
+
+class TTSInterruptedError(TTSError):
+    """Playback or synthesis was interrupted."""
 
 
 class TTSProvider(ABC):
@@ -55,8 +92,32 @@ class TTSProvider(ABC):
             )
         yield AudioChunk(pcm16_mono=b"", sample_rate=0, text="", final=True)
 
+    def list_voices(self) -> tuple[str, ...]:
+        return ()
+
+    def validate_voice(self, voice: str | None = None) -> None:
+        selected = (voice or "").strip()
+        known = self.list_voices()
+        if known and selected not in known:
+            raise TTSVoiceError(
+                f"Voice '{selected}' is not supported by {self.name}. "
+                "Use --list-voices to see valid choices."
+            )
+
+    def cancel(self) -> None:
+        """Best-effort cancellation hook for providers with interruptible inference."""
+
     def healthcheck(self) -> bool:
         return True
+
+    def check_health(self) -> TTSHealth:
+        return TTSHealth(
+            ready=self.healthcheck(),
+            provider=self.name,
+            detail="provider loaded" if self.healthcheck() else "provider not loaded",
+            voice="",
+            device="",
+        )
 
 
 TTSFactory = Callable[[TTSConfig], TTSProvider]

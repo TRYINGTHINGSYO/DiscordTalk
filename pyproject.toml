@@ -36,8 +36,12 @@ local = [
   "faster-whisper>=1.0",
   "torch>=2.2",
 ]
+tts = [
+  "kokoro==0.9.4",
+]
+# Backward-compatible extra name; both select the same official Hexgrad package.
 tts-kokoro = [
-  "kokoro>=0.7",
+  "kokoro==0.9.4",
 ]
 dev = [
   "pytest>=8.0",

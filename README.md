@@ -9,7 +9,7 @@ Modular **local voice assistant** and **Discord voice-channel** framework.
 
 Clone it, change the persona, and run your own assistant without renaming the codebase.
 
-> Milestones 1 and 2 are implemented for the local path: microphone → Silero VAD → faster-whisper → local OpenAI-compatible LLM.
+> Milestones 1–3 are implemented for the local path: microphone → Silero VAD → faster-whisper → local OpenAI-compatible LLM → Kokoro speech.
 > Discord voice receive is not wired yet. See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ## Features
@@ -19,6 +19,8 @@ Clone it, change the persona, and run your own assistant without renaming the co
 - Silero VAD turn detection
 - faster-whisper transcription (`distil-large-v3`, CUDA float16 with CPU fallback)
 - Streamed local LLM replies through an OpenAI-compatible endpoint
+- Sentence-aware streamed speech with local Kokoro 82M and `af_heart`
+- Bounded, single-worker audio playback with cancellation and queue clearing
 - Ollama, LM Studio, llama.cpp server, and KoboldCpp endpoint support
 - Bounded, memory-only conversation history with persona/system context
 - Wake-name activation (**Avalin** by default)
@@ -31,7 +33,7 @@ Clone it, change the persona, and run your own assistant without renaming the co
 ### 1. Prerequisites
 
 - Windows 10/11
-- [Python 3.11+](https://www.python.org/downloads/) (check "Add to PATH")
+- [Python 3.11 or 3.12](https://www.python.org/downloads/) for Kokoro 0.9.4
 - [Git](https://git-scm.com/)
 - [FFmpeg](https://www.gyan.dev/ffmpeg/builds/) on `PATH` (needed later for Discord audio)
 - Working microphone (`sounddevice` wheels include PortAudio on Windows)
@@ -42,11 +44,14 @@ Clone it, change the persona, and run your own assistant without renaming the co
 
 ```powershell
 cd C:\Users\Blake\source\discordtalk
-python -m venv .venv
+py -3.11 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -U pip
-pip install -e ".[dev,local]"
+pip install -e ".[dev,local,tts]"
 ```
+
+DiscordTalk's non-TTS paths still run on newer Python versions, but the official `kokoro==0.9.4`
+package currently declares Python 3.10–3.12 support. Use Python 3.11 or 3.12 for real speech.
 
 ### 3. Configure environment
 
@@ -73,6 +78,8 @@ python scripts\check_environment.py
 # or: discordtalk-check
 # LLM reachability only (GET /v1/models, no chat request):
 discordtalk-check --llm-only
+# TTS import/model/voice/speaker check (loads the model but does not speak):
+discordtalk-check --tts-only
 ```
 
 ### 5. Generate a real local AI reply
@@ -81,8 +88,15 @@ discordtalk-check --llm-only
 python -m apps.local_client.main --text "Avalin, introduce yourself"
 ```
 
-Replies stream to the terminal. `--no-stream` waits for the complete reply. TTS playback is
-disabled by default, so local LLM testing is quiet.
+Replies stream to the terminal. Completed sentences are queued to Kokoro while later LLM text is
+still arriving. Set `DISCORDTALK_TTS_ENABLED=true` (as shown in `.env.example`) or explicitly pass
+`--tts-provider kokoro` to speak. `--no-stream` waits for the complete LLM reply.
+
+List the supported English voices without loading the model:
+
+```powershell
+python -m apps.local_client.main --list-voices
+```
 
 ### 6. List microphones / dry-run mic mode
 
@@ -104,7 +118,8 @@ python -m apps.local_client.main --mic --device 1 --language auto --silence-ms 7
 ```
 
 In mic mode DiscordTalk prints heard text, applies wake-name policy (Avalin), streams the local
-LLM reply, and remains silent. The wake phrase is removed before the prompt is sent.
+LLM reply, and speaks sentence chunks when TTS is enabled. The wake phrase is removed before the
+prompt is sent. Rejected or empty wake-name input never loads or calls TTS.
 
 Ctrl+C stops cleanly.
 
@@ -114,15 +129,37 @@ Stub-only offline smoke test (no server, models, or audio playback):
 python -m apps.local_client.main --stub --text "Avalin, hello"
 ```
 
-Explicitly test the tone stub only when wanted:
+Force a quiet run even when the environment enables Kokoro:
+
+```powershell
+python -m apps.local_client.main --text "Avalin, hello" --no-tts
+python -m apps.local_client.main --mic --no-tts
+```
+
+Explicitly test the tone stub only when wanted (this is the only path that beeps):
 
 ```powershell
 python -m apps.local_client.main --stub --text "Avalin, hello" --stub-tts
 python -m apps.local_client.main --mic --stub-tts
 ```
 
-`--no-tts` always suppresses synthesis and playback, even when
-`DISCORDTALK_TTS_ENABLED=true`. `--no-tts` and `--stub-tts` are mutually exclusive.
+`--no-tts` always suppresses provider loading, synthesis, and playback, even when
+`DISCORDTALK_TTS_ENABLED=true`. `--no-tts` and `--stub-tts` are mutually exclusive. `--stub`
+also remains quiet unless `--stub-tts` is supplied.
+
+TTS CLI overrides:
+
+```powershell
+python -m apps.local_client.main --text "Avalin, say hello." `
+  --tts-provider kokoro `
+  --tts-voice af_heart `
+  --tts-speed 1.0 `
+  --tts-device auto
+```
+
+`auto` uses CUDA when the installed PyTorch build sees a supported GPU, otherwise CPU. The model
+outputs mono 24 kHz audio, which `sounddevice` plays through the configured Windows output device.
+The CLI reports approximate time to first audio and total synthesis/playback time after a text run.
 
 LLM CLI overrides:
 
@@ -170,7 +207,12 @@ python -m apps.discord_bot.main --dry-run
 | `DISCORDTALK_LLM_TEMPERATURE` | `0.7` | Sampling temperature |
 | `DISCORDTALK_LLM_MAX_TOKENS` | `300` | Maximum generated tokens |
 | `DISCORDTALK_LLM_HISTORY_MAX_MESSAGES` | `12` | Recent user/assistant messages in memory |
-| `DISCORDTALK_TTS_ENABLED` | `false` | Enable TTS loading, synthesis, and playback |
+| `DISCORDTALK_TTS_ENABLED` | `false` in code; `true` in `.env.example` | Enable real TTS loading, synthesis, and playback |
+| `DISCORDTALK_TTS_PROVIDER` | `kokoro` | `kokoro`, `tone_stub`, or `disabled` |
+| `DISCORDTALK_TTS_VOICE` | `af_heart` | Kokoro English voice id |
+| `DISCORDTALK_TTS_SPEED` | `1.0` | Kokoro speed (`0.5`–`2.0`) |
+| `DISCORDTALK_TTS_DEVICE` | `auto` | `auto`, `cuda`, `cpu`, or `mps` |
+| `DISCORDTALK_TTS_SAMPLE_RATE` | `24000` | Fixed Kokoro output rate |
 
 Persona: [`config/persona.yaml`](config/persona.yaml) (Avalin by default).
 
@@ -201,7 +243,7 @@ discordtalk/
 |---------|----------|----------|
 | ASR | `providers.asr` | `faster_whisper`, `echo_stub` |
 | LLM | `providers.llm` | `openai-compatible` (Ollama/LM Studio/llama.cpp/KoboldCpp), `echo_stub` |
-| TTS | `providers.tts` | `kokoro`, `qwen3_tts`, `tone_stub` |
+| TTS | `providers.tts` | `kokoro`, `tone_stub`, `disabled` (`qwen3_tts` is a placeholder) |
 | VAD | `providers.vad` | `silero`, `energy_stub` |
 | Discord | `adapters.discord` | placeholder gateway |
 | Local I/O | `adapters.terminal` / `voice` | sounddevice |
@@ -216,7 +258,7 @@ pytest
 
 1. Local mic → Silero VAD → faster-whisper (**done**)
 2. Transcription → OpenAI-compatible local LLM (**done**)
-3. Ollama → local TTS
+3. Ollama → local Kokoro TTS (**done**)
 4. Discord join + test sound
 5. Receive one user's audio
 6. Per-user Discord VAD + transcription
@@ -226,10 +268,14 @@ pytest
 
 ## Known limitations
 
-- Real TTS is not implemented yet; the opt-in `--stub-tts` mode only plays a test tone.
+- Kokoro's official Python package currently excludes Python 3.13+; use Python 3.11/3.12.
+- First load downloads the 82M model and selected voice from Hugging Face; offline first-run fails.
+- Kokoro generation cannot yet be canceled mid-inference, but current/queued playback can be stopped.
+- Sentence splitting is conservative and strips common Markdown, not every possible markup construct.
+- Microphone barge-in is not implemented yet.
 - Discord voice receive is still scaffold-only.
 - History is intentionally process-local, so separate `--text` invocations do not share turns.
-- The health check verifies `GET /v1/models` reachability; it does not generate text or benchmark a model.
+- Health checks do not generate text or spoken audio and are not latency benchmarks.
 
 ## License
 

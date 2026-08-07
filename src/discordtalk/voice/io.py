@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections import deque
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from time import time
-from typing import Callable, Iterator
 
 import numpy as np
 
@@ -30,7 +30,7 @@ def resample_linear(samples: np.ndarray, src_rate: int, dst_rate: int) -> np.nda
     if src_rate == dst_rate or samples.size == 0:
         return samples.astype(np.float32, copy=False)
     duration = samples.size / float(src_rate)
-    dst_count = max(1, int(round(duration * dst_rate)))
+    dst_count = max(1, round(duration * dst_rate))
     x_old = np.linspace(0.0, 1.0, num=samples.size, endpoint=False)
     x_new = np.linspace(0.0, 1.0, num=dst_count, endpoint=False)
     return np.interp(x_new, x_old, samples).astype(np.float32)
@@ -193,6 +193,14 @@ class SoundDeviceSpeaker(AudioOutput):
         self._interrupted = False
 
     def start(self) -> None:
+        import sounddevice as sd
+
+        sd.check_output_settings(
+            device=self.device,
+            channels=1,
+            dtype="float32",
+            samplerate=self.sample_rate,
+        )
         self._interrupted = False
 
     def stop(self) -> None:
@@ -206,7 +214,7 @@ class SoundDeviceSpeaker(AudioOutput):
         if sample_rate != self.sample_rate:
             audio = resample_linear(audio, sample_rate, self.sample_rate)
             sample_rate = self.sample_rate
-        # Blocking play for scaffold; pipeline will move this to a worker.
+        # Blocking by design: PlaybackController owns one worker and prevents overlap.
         if not self._interrupted:
             sd.play(audio, samplerate=sample_rate, device=self.device, blocking=True)
 
