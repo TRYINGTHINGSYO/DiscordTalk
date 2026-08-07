@@ -18,6 +18,10 @@ DiagnosticSink = Callable[[str, dict[str, object]], None]
 class SpeechItem:
     response_id: int
     text: str
+    speech_ended_at: float | None = None
+    llm_first_token_at: float | None = None
+    first_in_response: bool = False
+    turn_metrics: dict[str, object] | None = None
 
 
 class DiscordPlaybackController:
@@ -58,11 +62,29 @@ class DiscordPlaybackController:
         self._response_id += 1
         return self._response_id
 
-    async def enqueue(self, text: str, *, response_id: int) -> None:
+    async def enqueue(
+        self,
+        text: str,
+        *,
+        response_id: int,
+        speech_ended_at: float | None = None,
+        llm_first_token_at: float | None = None,
+        first_in_response: bool = False,
+        turn_metrics: dict[str, object] | None = None,
+    ) -> None:
         cleaned = text.strip()
         if not cleaned or self._closed or response_id != self._response_id:
             return
-        await self.queue.put(SpeechItem(response_id, cleaned))
+        await self.queue.put(
+            SpeechItem(
+                response_id,
+                cleaned,
+                speech_ended_at,
+                llm_first_token_at,
+                first_in_response,
+                turn_metrics,
+            )
+        )
         if self.on_diagnostic is not None:
             self.on_diagnostic(
                 "tts_queued",
@@ -106,14 +128,29 @@ class DiscordPlaybackController:
                     continue
                 synthesis_started = monotonic()
                 if self.on_diagnostic is not None:
+                    tts_started_fields: dict[str, object] = {
+                        "playback_queue_depth": self.queue_depth,
+                        "first_in_response": item.first_in_response,
+                    }
+                    if item.speech_ended_at is not None:
+                        tts_started_fields["speech_end_to_tts_started_ms"] = round(
+                            (synthesis_started - item.speech_ended_at) * 1000
+                        )
+                    if item.llm_first_token_at is not None:
+                        tts_started_fields["llm_first_token_to_tts_started_ms"] = round(
+                            (synthesis_started - item.llm_first_token_at) * 1000
+                        )
                     self.on_diagnostic(
                         "tts_started",
-                        {"playback_queue_depth": self.queue_depth},
+                        tts_started_fields,
                     )
                 audio = await asyncio.to_thread(self.provider.synthesize, item.text)
                 if not audio.pcm16_mono:
                     raise TTSError("TTS provider generated empty audio.")
-                synthesis_ms = round((monotonic() - synthesis_started) * 1000)
+                synthesis_completed_at = monotonic()
+                synthesis_ms = round((synthesis_completed_at - synthesis_started) * 1000)
+                if item.first_in_response and item.turn_metrics is not None:
+                    item.turn_metrics["tts_first_chunk_ms"] = synthesis_ms
                 if self.on_diagnostic is not None:
                     self.on_diagnostic(
                         "tts_completed",
@@ -127,10 +164,27 @@ class DiscordPlaybackController:
                     continue
                 self.self_guard.mark_speaking(True)
                 playback_started = monotonic()
+                if item.first_in_response and item.turn_metrics is not None:
+                    item.turn_metrics["playback_started_at"] = playback_started
+                    if item.speech_ended_at is not None:
+                        item.turn_metrics["speech_end_to_playback_ms"] = round(
+                            (playback_started - item.speech_ended_at) * 1000
+                        )
                 if self.on_diagnostic is not None:
+                    playback_started_fields: dict[str, object] = {
+                        "playback_queue_depth": self.queue_depth,
+                        "tts_complete_to_playback_started_ms": round(
+                            (playback_started - synthesis_completed_at) * 1000
+                        ),
+                        "first_in_response": item.first_in_response,
+                    }
+                    if item.speech_ended_at is not None:
+                        playback_started_fields["speech_end_to_playback_started_ms"] = round(
+                            (playback_started - item.speech_ended_at) * 1000
+                        )
                     self.on_diagnostic(
                         "discord_playback_started",
-                        {"playback_queue_depth": self.queue_depth},
+                        playback_started_fields,
                     )
                 try:
                     await self.gateway.play_pcm16(audio.pcm16_mono, audio.sample_rate)
@@ -138,20 +192,35 @@ class DiscordPlaybackController:
                     audio.pcm16_mono = b""
                     self.self_guard.mark_speaking(False)
                 if self.on_diagnostic is not None:
-                    playback_ms = round((monotonic() - playback_started) * 1000)
+                    playback_completed_at = monotonic()
+                    playback_ms = round((playback_completed_at - playback_started) * 1000)
+                    if item.turn_metrics is not None:
+                        item.turn_metrics["playback_completed_at"] = playback_completed_at
+                    completed_fields: dict[str, object] = {
+                        "playback_latency_ms": playback_ms,
+                        "playback_queue_depth": self.queue_depth,
+                        "first_in_response": item.first_in_response,
+                    }
+                    if item.speech_ended_at is not None:
+                        completed_fields["speech_end_to_playback_completed_ms"] = round(
+                            (playback_completed_at - item.speech_ended_at) * 1000
+                        )
                     self.on_diagnostic(
                         "discord_playback_completed",
-                        {
-                            "playback_latency_ms": playback_ms,
-                            "playback_queue_depth": self.queue_depth,
-                        },
+                        completed_fields,
                     )
+                    speech_fields: dict[str, object] = {
+                        "tts_latency_ms": synthesis_ms,
+                        "playback_latency_ms": playback_ms,
+                        "first_in_response": item.first_in_response,
+                    }
+                    if item.speech_ended_at is not None:
+                        speech_fields["total_speech_end_to_playback_ms"] = round(
+                            (playback_completed_at - item.speech_ended_at) * 1000
+                        )
                     self.on_diagnostic(
                         "speech_played",
-                        {
-                            "tts_latency_ms": synthesis_ms,
-                            "playback_latency_ms": playback_ms,
-                        },
+                        speech_fields,
                     )
             except asyncio.CancelledError:
                 raise

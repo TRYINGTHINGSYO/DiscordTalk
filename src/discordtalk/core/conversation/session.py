@@ -52,10 +52,14 @@ class ConversationSession:
             trimmed.pop(0)
         return trimmed
 
-    def request_messages(self, user_text: str) -> list[ChatMessage]:
+    def request_messages(
+        self, user_text: str, *, speaker_id: str | None = None
+    ) -> list[ChatMessage]:
         if self._closed:
             raise RuntimeError("Conversation session is closed.")
-        user_message = ChatMessage(role="user", content=user_text.strip())
+        user_message = ChatMessage(
+            role="user", content=user_text.strip(), speaker_id=speaker_id
+        )
         recent = self._trimmed([*self._history, user_message])
         messages: list[ChatMessage] = []
         if self.system_prompt:
@@ -70,11 +74,12 @@ class ConversationSession:
         *,
         stream: bool = True,
         on_chunk: ChunkSink | None = None,
+        speaker_id: str | None = None,
     ) -> str:
         cleaned = user_text.strip()
         if not cleaned:
             raise LLMEmptyResponseError("The request was empty after removing the wake name.")
-        request = self.request_messages(cleaned)
+        request = self.request_messages(cleaned, speaker_id=speaker_id)
         if stream:
             pieces: list[str] = []
             for chunk in provider.stream(request):
@@ -91,7 +96,7 @@ class ConversationSession:
             raise LLMEmptyResponseError("Local LLM server generated an empty response.")
         self._history.extend(
             [
-                ChatMessage(role="user", content=cleaned),
+                ChatMessage(role="user", content=cleaned, speaker_id=speaker_id),
                 ChatMessage(role="assistant", content=reply),
             ]
         )
@@ -126,5 +131,6 @@ def respond_to_transcript(
         decision.cleaned_text,
         stream=stream,
         on_chunk=on_chunk,
+        speaker_id=transcript.speaker.display_name or transcript.speaker.user_id,
     )
     return TurnResult(decision=decision, reply=reply)

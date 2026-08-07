@@ -18,6 +18,7 @@ class LLMConfig:
     temperature: float = 0.7
     max_tokens: int = 300
     system_prompt: str = ""
+    reasoning_effort: str = ""
 
 
 @dataclass(slots=True)
@@ -84,6 +85,10 @@ class LLMProvider(ABC):
 
     def check_health(self) -> LLMHealthCheck:
         return LLMHealthCheck(True, self.name, "provider loaded")
+
+    def warmup(self) -> None:
+        """Best-effort model warmup without adding a conversation turn."""
+        return
 
     def healthcheck(self) -> bool:
         """Backward-compatible boolean health check."""

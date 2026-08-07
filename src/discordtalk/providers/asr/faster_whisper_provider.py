@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import numpy as np
+
+from discordtalk.core.conversation.events import AudioUtterance, Transcript, TranscriptSegment
 from discordtalk.providers.asr.base import ASRConfig, ASRProvider, register_asr
 from discordtalk.providers.asr.device import resolve_asr_device
 from discordtalk.voice.io import pcm16_bytes_to_f32
-from discordtalk.core.conversation.events import AudioUtterance, Transcript, TranscriptSegment
 
 
 class FasterWhisperASR(ASRProvider):
@@ -97,6 +99,22 @@ class FasterWhisperASR(ASRProvider):
             duration_s=duration,
             segments=segments,
         )
+
+    def warmup(self) -> None:
+        """Prime model execution with short in-memory silence."""
+        self._ensure_loaded()
+        assert self._model is not None
+
+        silence = np.zeros(max(1, self.config.sample_rate // 4), dtype=np.float32)
+        segments_iter, _info = self._model.transcribe(
+            silence,
+            language=self.config.resolved_language(),
+            vad_filter=False,
+            beam_size=1,
+        )
+        # faster-whisper is lazy: consuming the iterator executes inference.
+        for _segment in segments_iter:
+            pass
 
     def healthcheck(self) -> bool:
         return self._model is not None

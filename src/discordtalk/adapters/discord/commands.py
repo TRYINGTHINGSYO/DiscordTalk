@@ -183,10 +183,16 @@ class DiscordCommandService:
     def privacy(self, context: CommandContext) -> str:
         self.authorize_guild(context)
         state = "active" if self.adapter.consent.transcription_active else "inactive"
+        transcript_notice = (
+            f" Discord transcript mode is `{self.session.transcript_mode.value}`; posted messages "
+            "follow that server's retention policy."
+            if self.session.post_transcripts
+            else " Final transcript posting to Discord is disabled."
+        )
         return (
-            f"Listening is **{state}**. Raw audio and transcripts are not stored. "
-            "Audio buffers are memory-only and cleared after ASR. Use `/ignore-me`, "
-            "`/deactivate`, or `/leave` at any time."
+            f"Listening is **{state}**. Raw audio and local transcript files are not stored. "
+            "Audio buffers are memory-only and cleared after ASR."
+            f"{transcript_notice} Use `/ignore-me`, `/deactivate`, or `/leave` at any time."
         )
 
     async def ignore_me(self, context: CommandContext) -> str:
@@ -257,7 +263,9 @@ class DiscordCommandService:
             f"packets={gateway.packet_count}; speaker_packets={speaker_packets}; "
             f"packets_dropped={gateway.dropped_packet_count}; "
             f"opus_decode_errors={gateway.decode_error_count}; "
+            f"crypto_errors={getattr(gateway, 'crypto_error_count', 0)}; "
             f"finalized_turns={self.session.router.finalized_turn_count}; "
+            f"conversation_timeline={len(self.session.turn_manager.timeline)}; "
             f"silero_model_load_count={self.session.router.silero_model_load_count}; "
             f"packet_queue={status.packet_depth}/{status.packet_capacity}; "
             f"asr_queue={status.turn_depth}/{status.turn_capacity}; "

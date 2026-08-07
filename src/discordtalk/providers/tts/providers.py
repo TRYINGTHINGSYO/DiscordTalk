@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import struct
 import sys
@@ -52,6 +53,13 @@ KOKORO_ENGLISH_VOICES = (
     "bm_george",
     "bm_lewis",
 )
+
+
+class _KnownPhonemizerMismatchFilter(logging.Filter):
+    """Suppress only phonemizer's known word-alignment warning, not other warnings."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return "words count mismatch" not in record.getMessage()
 
 
 class KokoroTTS(TTSProvider):
@@ -110,6 +118,9 @@ class KokoroTTS(TTSProvider):
                 ) from exc
             raise TTSLoadError(f"Could not load Kokoro on {self.config.device}: {detail}") from exc
         self._pipeline = pipeline
+        phonemizer_logger = logging.getLogger("phonemizer")
+        if not any(isinstance(item, _KnownPhonemizerMismatchFilter) for item in phonemizer_logger.filters):
+            phonemizer_logger.addFilter(_KnownPhonemizerMismatchFilter())
         model = getattr(pipeline, "model", None)
         model_device = getattr(model, "device", None)
         self._resolved_device = str(model_device or device or "auto")

@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable
 
 from discordtalk.core.conversation.events import AudioUtterance, Transcript
 
@@ -43,6 +43,9 @@ class ASRProvider(ABC):
     @abstractmethod
     def transcribe(self, utterance: AudioUtterance) -> Transcript:
         """Transcribe one finalized utterance."""
+
+    def warmup(self) -> None:
+        """Prime the provider without retaining audio or transcript data."""
 
     def healthcheck(self) -> bool:
         return True

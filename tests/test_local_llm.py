@@ -93,6 +93,54 @@ def test_request_construction_uses_openai_chat_contract() -> None:
     }
 
 
+def test_reasoning_effort_can_disable_qwen_thinking_for_voice_latency() -> None:
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.update(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"role": "assistant", "content": "Hi"}}]},
+        )
+
+    provider = OpenAICompatibleLLM(
+        LLMConfig(model="qwen3:8b", reasoning_effort="none")
+    )
+    provider._client = httpx.Client(transport=httpx.MockTransport(handler))
+    assert provider.chat([ChatMessage(role="user", content="Hello")]) == "Hi"
+    assert captured["reasoning_effort"] == "none"
+
+
+def test_ollama_warmup_keeps_model_loaded_without_chat_generation() -> None:
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["payload"] = json.loads(request.content)
+        return httpx.Response(200, json={"done": True})
+
+    provider = _provider(handler)
+    provider.warmup()
+    assert captured["url"] == "http://127.0.0.1:11434/api/generate"
+    assert captured["payload"] == {
+        "model": "qwen3:8b",
+        "prompt": "",
+        "stream": False,
+        "keep_alive": "10m",
+    }
+
+
+def test_discord_speaker_name_is_safely_attached_to_openai_user_message() -> None:
+    provider = _provider(lambda _request: httpx.Response(200))
+    payload = provider._payload(
+        [ChatMessage(role="user", content="Hello", speaker_id="Blake Display")],
+        stream=True,
+    )
+    assert payload["messages"] == [
+        {"role": "user", "content": "Hello", "name": "Blake_Display"}
+    ]
+
+
 def test_persona_and_shared_prompt_are_composed(tmp_path: Path) -> None:
     persona = tmp_path / "persona.yaml"
     prompts = tmp_path / "prompts.yaml"

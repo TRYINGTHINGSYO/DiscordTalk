@@ -41,6 +41,20 @@ class Settings(BaseSettings):
     discordtalk_discord_response_mode: ResponseMode = ResponseMode.WAKE_NAME
     discordtalk_discord_announce_listening: bool = True
     discordtalk_discord_watchdog_timeout_seconds: float = 20.0
+    discordtalk_discord_post_transcripts: bool = True
+    discordtalk_discord_transcript_channel_id: str = ""
+
+    # Real-time Discord conversation defaults. These intentionally use the
+    # concise environment names documented for operators.
+    discord_transcript_mode: str = "smart"
+    discord_transcript_display: str = "messages"
+    discord_post_ai_responses: bool = True
+    avalin_active_conversation_seconds: float = 30.0
+    avalin_require_name_for_new_conversation: bool = True
+    voice_crypto_error_threshold: int = 10
+    voice_recovery_cooldown_seconds: float = 5.0
+    discord_voice_debug: bool = False
+    log_level: str = "INFO"
 
     # Policy
     discordtalk_response_mode: ResponseMode = ResponseMode.WAKE_NAME
@@ -58,11 +72,11 @@ class Settings(BaseSettings):
     discordtalk_input_sample_rate: int = 48_000
     discordtalk_asr_sample_rate: int = 16_000
     discordtalk_vad_provider: str = "silero"
-    discordtalk_vad_silence_ms: int = 700
+    discordtalk_vad_silence_ms: int = 400
     discordtalk_vad_speech_pad_ms: int = 120
-    discordtalk_vad_min_speech_ms: int = 250
+    discordtalk_vad_min_speech_ms: int = 180
     discordtalk_vad_threshold: float = 0.5
-    discordtalk_max_utterance_s: float = 20.0
+    discordtalk_max_utterance_s: float = 30.0
 
     # ASR
     discordtalk_asr_provider: str = "faster_whisper"
@@ -80,6 +94,7 @@ class Settings(BaseSettings):
     discordtalk_llm_temperature: float = 0.7
     discordtalk_llm_max_tokens: int = 300
     discordtalk_llm_history_max_messages: int = 12
+    discordtalk_llm_reasoning_effort: str = "none"
 
     # TTS
     discordtalk_tts_enabled: bool = False
@@ -146,6 +161,17 @@ class Settings(BaseSettings):
         if not value and "discordtalk_discord_allowed_channel_ids" not in self.model_fields_set:
             return self.allowed_channel_ids
         return [int(part.strip()) for part in value.split(",") if part.strip()]
+
+    @property
+    def discord_transcript_channel_id(self) -> int | None:
+        value = self.discordtalk_discord_transcript_channel_id.strip()
+        return int(value) if value else None
+
+    @property
+    def effective_discord_transcript_mode(self) -> str:
+        if not self.discordtalk_discord_post_transcripts:
+            return "off"
+        return self.discord_transcript_mode.strip().lower() or "smart"
 
     @property
     def cache_dir(self) -> Path:

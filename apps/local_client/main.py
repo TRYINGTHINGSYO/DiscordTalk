@@ -131,6 +131,7 @@ def build_local_stack(
             temperature=settings.discordtalk_llm_temperature,
             max_tokens=settings.discordtalk_llm_max_tokens,
             system_prompt=system_prompt,
+            reasoning_effort=settings.discordtalk_llm_reasoning_effort,
         ),
     )
     tts = create_tts(

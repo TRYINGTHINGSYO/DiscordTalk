@@ -61,8 +61,8 @@ class PerUserAudioRouter:
         *,
         vad_factory: VADFactory,
         output_sample_rate: int = 16_000,
-        max_utterance_s: float = 20.0,
-        min_speech_ms: int = 250,
+        max_utterance_s: float = 30.0,
+        min_speech_ms: int = 180,
         on_diagnostic: DiagnosticSink | None = None,
     ) -> None:
         self.vad_factory = vad_factory

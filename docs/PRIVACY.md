@@ -12,9 +12,14 @@ stops the sink, stops new processing, and clears all partial user audio buffers.
   before buffering.
 - Each user has a separate in-memory PCM buffer. Finalized audio is cleared immediately after ASR,
   including failed or rejected turns.
-- Transcripts are passed directly to response policy and are never written to disk or included in
-  operational logs.
-- Recent user/assistant turns live only in one bounded `ConversationSession` for the current voice
+- Transcripts are passed directly to the relevance policy and are never written to local files or
+  included in normal operational logs. `DISCORD_TRANSCRIPT_MODE=smart` posts only meaningful Avalin
+  interactions; `all` posts all meaningful finalized turns and `off` posts none. Messages go to the
+  configured Discord text channel (or the `/join`/`/activate` channel) and follow Discord server
+  retention. `DISCORD_POST_AI_RESPONSES=true` likewise posts one final Avalin reply. Disable both
+  settings when Discord-side message retention is not desired.
+- Recent user/assistant turns and relevance metadata live only in bounded in-memory structures for
+  the current voice
   channel. `/clear-history`, a `/join` move, `/leave`, and process shutdown clear them.
 - Kokoro PCM remains in memory, is serialized through one playback worker, and is cleared after
   playback or cancellation.
@@ -29,6 +34,7 @@ The explicit `--debug-transcripts` CLI flag is the sole exception: it temporaril
 text to private host logs for diagnosis. It is off by default, never affects audio persistence, and
 must not be used when logs could be shared.
 
-DiscordTalk is not a recorder: it creates no audio files, transcript files, database rows, or cloud
-uploads. Server administrators should still tell members what the bot does and comply with the
-laws and Discord rules applicable to their community.
+DiscordTalk is not an audio recorder: it creates no audio files, transcript files, or database
+rows. Optional transcript posting intentionally sends final transcript text to Discord as channel
+messages. Server administrators should tell members whether that feature is enabled and comply
+with the laws and Discord rules applicable to their community.

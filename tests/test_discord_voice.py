@@ -5,6 +5,7 @@ import builtins
 import math
 import struct
 import sys
+import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -21,6 +22,7 @@ from discordtalk.adapters.discord import (
     DiscordCommandService,
     DiscordDependencyError,
     DiscordPlaybackController,
+    DiscordTranscriptPublisher,
     DiscordVoiceGateway,
     DiscordVoiceSession,
     PerUserAudioRouter,
@@ -28,6 +30,7 @@ from discordtalk.adapters.discord import (
     check_discord_imports,
     discord_pcm_to_asr,
     downmix_pcm16,
+    format_transcript_message,
     pcm16_mono_to_discord,
 )
 from discordtalk.adapters.discord.dave_compat import (
@@ -230,6 +233,11 @@ def make_session(
     asr_text: str = "Avalin, hello",
     tts_enabled: bool = True,
     allowed_channel_ids: list[int] | None = None,
+    post_transcripts: bool = False,
+    transcript_mode: str | None = None,
+    post_ai_responses: bool = False,
+    transcript_publisher=None,
+    on_diagnostic=None,
 ):
     gateway = FakeGateway()
     consent = ConsentState()
@@ -242,6 +250,9 @@ def make_session(
     asr = FakeASR(asr_text)
     llm = FakeLLM()
     tts = FakeTTS()
+    session_kwargs = {}
+    if on_diagnostic is not None:
+        session_kwargs["on_diagnostic"] = on_diagnostic
     session = DiscordVoiceSession(
         adapter=adapter,
         router=make_router(),
@@ -255,6 +266,11 @@ def make_session(
         max_concurrent_turns=1,
         turn_queue_size=2,
         playback_queue_size=2,
+        post_transcripts=post_transcripts,
+        transcript_mode=transcript_mode,
+        post_ai_responses=post_ai_responses,
+        transcript_publisher=transcript_publisher,
+        **session_kwargs,
     )
     return gateway, adapter, session, asr, llm, tts
 
@@ -276,6 +292,18 @@ def test_explicit_empty_discord_channel_allowlist_overrides_legacy_value() -> No
         discordtalk_discord_allowed_channel_ids="",
     )
     assert settings.discord_allowed_channel_ids == []
+
+
+def test_discord_transcript_settings_parse_optional_channel() -> None:
+    settings = Settings(
+        discordtalk_discord_post_transcripts=True,
+        discordtalk_discord_transcript_channel_id="123456",
+    )
+    assert settings.discordtalk_discord_post_transcripts
+    assert settings.discord_transcript_channel_id == 123456
+
+    fallback = Settings(discordtalk_discord_transcript_channel_id="")
+    assert fallback.discord_transcript_channel_id is None
 
 
 def test_empty_channel_allowlist_permits_any_channel() -> None:
@@ -1163,6 +1191,203 @@ def test_no_llm_call_when_wake_name_policy_rejects_discord_turn() -> None:
     asyncio.run(scenario())
 
 
+def test_transcript_posting_enabled_completes_before_llm() -> None:
+    async def scenario() -> None:
+        order: list[str] = []
+        posted: list[Transcript] = []
+
+        async def publish(transcript: Transcript) -> int:
+            order.append("transcript_send_started")
+            posted.append(transcript)
+            await asyncio.sleep(0)
+            order.append("transcript_send_completed")
+            return 99
+
+        class OrderedLLM(FakeLLM):
+            def stream(self, messages) -> Iterator[LLMChunk]:
+                order.append("llm_started")
+                yield from super().stream(messages)
+
+        _gateway, adapter, session, _asr, _llm, _tts = make_session(
+            tts_enabled=False,
+            post_transcripts=True,
+            transcript_publisher=publish,
+        )
+        session.llm = OrderedLLM()
+        await session.start()
+        adapter.consent.activate(announce=False, channel_id=10)
+        await session._process_turn(utterance())
+        assert order == [
+            "transcript_send_started",
+            "transcript_send_completed",
+            "llm_started",
+        ]
+        assert posted[0].text == "Avalin, hello"
+        await session.close()
+
+    asyncio.run(scenario())
+
+
+def test_transcript_posting_disabled_never_calls_publisher() -> None:
+    async def scenario() -> None:
+        posted: list[Transcript] = []
+
+        async def publish(transcript: Transcript) -> int:
+            posted.append(transcript)
+            return 99
+
+        _gateway, adapter, session, *_ = make_session(
+            tts_enabled=False,
+            post_transcripts=False,
+            transcript_publisher=publish,
+        )
+        await session.start()
+        adapter.consent.activate(announce=False, channel_id=10)
+        await session._process_turn(utterance())
+        assert posted == []
+        await session.close()
+
+    asyncio.run(scenario())
+
+
+def test_empty_final_transcript_is_not_posted() -> None:
+    async def scenario() -> None:
+        posted: list[Transcript] = []
+
+        async def publish(transcript: Transcript) -> int:
+            posted.append(transcript)
+            return 99
+
+        _gateway, adapter, session, _asr, llm, _tts = make_session(
+            asr_text="   ",
+            tts_enabled=False,
+            post_transcripts=True,
+            transcript_publisher=publish,
+        )
+        await session.start()
+        adapter.consent.activate(announce=False, channel_id=10)
+        await session._process_turn(utterance())
+        assert posted == []
+        assert llm.calls == 0
+        await session.close()
+
+    asyncio.run(scenario())
+
+
+def test_duplicate_finalized_transcript_is_posted_once() -> None:
+    async def scenario() -> None:
+        posted: list[str] = []
+
+        async def publish(transcript: Transcript) -> int:
+            posted.append(transcript.utterance_id)
+            return 99
+
+        _gateway, adapter, session, *_ = make_session(
+            tts_enabled=False,
+            post_transcripts=True,
+            transcript_publisher=publish,
+        )
+        value = utterance()
+        await session.start()
+        adapter.consent.activate(announce=False, channel_id=10)
+        await session._process_turn(value)
+        await session._process_turn(value)
+        assert posted == [value.utterance_id]
+        await session.close()
+
+    asyncio.run(scenario())
+
+
+def test_transcript_message_uses_display_name_and_safe_fallback() -> None:
+    named = Transcript(
+        utterance_id="named",
+        speaker=SpeakerRef("42", "FSBLAKER", "discord", "20", "10"),
+        text="what are we doing tonight?",
+    )
+    assert format_transcript_message(named) == (
+        "🎤 **FSBLAKER:** what are we doing tonight?"
+    )
+
+    fallback = Transcript(
+        utterance_id="fallback",
+        speaker=SpeakerRef("42", "", "discord", "20", "10"),
+        text="hello",
+    )
+    assert format_transcript_message(fallback) == "🎤 **42:** hello"
+
+
+def test_transcript_publisher_uses_active_session_channel_fallback() -> None:
+    class FakeTextChannel:
+        def __init__(self) -> None:
+            self.guild = SimpleNamespace(id=20)
+            self.messages: list[str] = []
+
+        async def send(self, message: str) -> None:
+            self.messages.append(message)
+
+    class FakeTextClient:
+        def __init__(self, channel) -> None:
+            self.channel = channel
+            self.lookups: list[int] = []
+
+        def get_channel(self, channel_id: int):
+            self.lookups.append(channel_id)
+            return self.channel if channel_id == 55 else None
+
+    async def scenario() -> None:
+        channel = FakeTextChannel()
+        client = FakeTextClient(channel)
+        publisher = DiscordTranscriptPublisher(client=client, guild_id=20)
+        publisher.set_fallback_channel_id(55)
+        transcript = Transcript(
+            utterance_id="fallback-channel",
+            speaker=SpeakerRef("42", "FSBLAKER", "discord", "20", "10"),
+            text="hello",
+        )
+        assert await publisher(transcript) == 55
+        assert client.lookups == [55]
+        assert channel.messages == ["🎤 **FSBLAKER:** hello"]
+
+    asyncio.run(scenario())
+
+
+def test_pipeline_latency_diagnostics_cover_speech_end_to_playback() -> None:
+    async def scenario() -> None:
+        diagnostics: list[tuple[str, dict[str, object]]] = []
+
+        async def publish(_transcript: Transcript) -> int:
+            await asyncio.sleep(0)
+            return 99
+
+        gateway, adapter, session, *_ = make_session(
+            tts_enabled=True,
+            post_transcripts=True,
+            transcript_publisher=publish,
+            on_diagnostic=lambda event, fields: diagnostics.append((event, fields)),
+        )
+        await session.start()
+        adapter.consent.activate(announce=False, channel_id=10)
+        session._enqueue_utterance(utterance(), packet(1, b""))
+        await session.turn_queue.join()
+        await session._transcribed.join()
+
+        fields_by_event = {event: fields for event, fields in diagnostics}
+        assert "vad_end" in fields_by_event
+        assert "speech_end_to_asr_ms" in fields_by_event["asr_completed"]
+        assert "transcript_post_latency_ms" in fields_by_event["transcript_posted"]
+        assert "llm_first_token_latency_ms" in fields_by_event["llm_first_token"]
+        assert "speech_end_to_llm_completed_ms" in fields_by_event["llm_completed"]
+        assert "speech_end_to_tts_started_ms" in fields_by_event["tts_started"]
+        assert "speech_end_to_playback_started_ms" in fields_by_event[
+            "discord_playback_started"
+        ]
+        assert "total_speech_end_to_playback_ms" in fields_by_event["speech_played"]
+        assert gateway.played
+        await session.close()
+
+    asyncio.run(scenario())
+
+
 def test_pipeline_diagnostics_are_privacy_safe_unless_transcript_debug_is_explicit() -> None:
     async def scenario() -> None:
         _gateway, adapter, session, *_ = make_session(tts_enabled=False)
@@ -1278,6 +1503,58 @@ def test_concurrent_asr_completion_is_reordered_to_turn_fifo() -> None:
     asyncio.run(scenario())
 
 
+def test_recoverable_asr_and_llm_failures_do_not_kill_turn_workers() -> None:
+    class FlakyASR(FakeASR):
+        def transcribe(self, value: AudioUtterance) -> Transcript:
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("temporary ASR failure")
+            return Transcript(
+                utterance_id=value.utterance_id,
+                speaker=value.speaker,
+                text="Avalin, second request",
+            )
+
+    class FlakyLLM(FakeLLM):
+        def stream(self, messages) -> Iterator[LLMChunk]:
+            _ = messages
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("temporary LLM failure")
+            yield LLMChunk("Recovered.")
+
+    async def scenario() -> None:
+        diagnostics: list[str] = []
+        _gateway, adapter, session, _asr, llm, _tts = make_session(
+            tts_enabled=False,
+            on_diagnostic=lambda event, fields: diagnostics.append(event),
+        )
+        flaky_asr = FlakyASR()
+        session.asr = flaky_asr
+        await session.start()
+        adapter.consent.activate(announce=False, channel_id=10)
+        session._enqueue_utterance(utterance("1"))
+        session._enqueue_utterance(utterance("2"))
+        await session.turn_queue.join()
+        await session._transcribed.join()
+        assert flaky_asr.calls == 2
+        assert llm.calls == 1
+        assert "asr_error" in diagnostics
+
+        flaky_llm = FlakyLLM()
+        session.llm = flaky_llm
+        session._enqueue_utterance(utterance("3"))
+        session._enqueue_utterance(utterance("4"))
+        await session.turn_queue.join()
+        await session._transcribed.join()
+        assert flaky_llm.calls == 2
+        assert "response_error" in diagnostics
+        assert session.conversation.history[-1].content == "Recovered."
+        await session.close()
+
+    asyncio.run(scenario())
+
+
 def test_playback_fifo_empty_audio_error_and_cancel_queue_clear() -> None:
     async def scenario() -> None:
         gateway = FakeGateway()
@@ -1314,6 +1591,38 @@ def test_playback_fifo_empty_audio_error_and_cancel_queue_clear() -> None:
         await empty.wait_until_idle()
         assert errors == ["tts_queued", "tts_started", "playback_error"]
         await empty.close()
+
+    asyncio.run(scenario())
+
+
+def test_tts_worker_survives_one_recoverable_synthesis_failure() -> None:
+    class FlakyTTS(FakeTTS):
+        def synthesize(self, text: str) -> AudioChunk:
+            if not self.calls:
+                self.calls.append(text)
+                raise RuntimeError("temporary TTS failure")
+            return super().synthesize(text)
+
+    async def scenario() -> None:
+        gateway = FakeGateway()
+        tts = FlakyTTS()
+        diagnostics: list[str] = []
+        controller = DiscordPlaybackController(
+            provider=tts,
+            gateway=gateway,
+            self_guard=SelfHearingGuard(),
+            on_diagnostic=lambda event, fields: diagnostics.append(event),
+        )
+        await controller.start()
+        response = controller.begin_response()
+        await controller.enqueue("fails", response_id=response)
+        await controller.wait_until_idle()
+        response = controller.begin_response()
+        await controller.enqueue("works", response_id=response)
+        await controller.wait_until_idle()
+        assert "playback_error" in diagnostics
+        assert gateway.played == [b"works"]
+        await controller.close()
 
     asyncio.run(scenario())
 
@@ -1795,3 +2104,95 @@ def test_pcm_fixture_is_valid_signed_audio() -> None:
     samples = np.frombuffer(pcm_stereo(100, -100, frames=4), dtype="<i2")
     assert samples.tolist() == [100, -100] * 4
     assert math.isfinite(float(samples.mean()))
+
+
+def test_smart_transcript_session_posts_only_turns_that_engage_avalin() -> None:
+    posted: list[str] = []
+
+    async def publish(item: Transcript) -> int:
+        posted.append(item.text)
+        return 99
+
+    async def scenario() -> None:
+        _gateway, adapter, session, asr, llm, _tts = make_session(
+            tts_enabled=False,
+            post_transcripts=True,
+            transcript_mode="smart",
+            transcript_publisher=publish,
+        )
+        adapter.consent.transcription_active = True
+        asr.text = "We are just talking to each other."
+        await session._process_turn(utterance())
+        await asyncio.sleep(0)
+        assert posted == []
+        assert llm.calls == 0
+
+        asr.text = "Avalin, say hello."
+        await session._process_turn(utterance())
+        await asyncio.sleep(0)
+        assert posted == ["Avalin, say hello."]
+        assert llm.calls == 1
+
+    asyncio.run(scenario())
+
+
+def test_new_turn_generation_cancels_stale_stream_before_history_or_playback() -> None:
+    class BlockingLLM(FakeLLM):
+        def __init__(self) -> None:
+            super().__init__()
+            self.first = threading.Event()
+            self.release = threading.Event()
+
+        def stream(self, messages) -> Iterator[LLMChunk]:
+            _ = messages
+            yield LLMChunk("Old answer starts")
+            self.first.set()
+            self.release.wait(timeout=2)
+            yield LLMChunk(" and must be stale.")
+
+    async def scenario() -> None:
+        _gateway, _adapter, session, _asr, _llm, _tts = make_session(tts_enabled=False)
+        blocking = BlockingLLM()
+        session.llm = blocking
+        generation = asyncio.create_task(session._generate_and_speak("old request"))
+        assert await asyncio.to_thread(blocking.first.wait, 1)
+        await session._cancel_active_response(reason="newer_turn", user_id="1")
+        blocking.release.set()
+        from discordtalk.adapters.discord.runtime import LLMGenerationCancelled
+
+        with pytest.raises(LLMGenerationCancelled):
+            await generation
+        assert session.conversation.history == []
+
+    asyncio.run(scenario())
+
+
+def test_crypto_recovery_threshold_schedules_only_one_sink_restart() -> None:
+    from discordtalk.adapters.discord.gateway import DiscordPyVoiceGateway
+
+    async def scenario() -> None:
+        gateway = DiscordPyVoiceGateway(
+            SimpleNamespace(voice_clients=[]),
+            crypto_error_threshold=3,
+            recovery_cooldown_seconds=5,
+        )
+        gateway._loop = asyncio.get_running_loop()
+        restarts = 0
+
+        async def restart() -> None:
+            nonlocal restarts
+            restarts += 1
+
+        gateway.restart_receive = restart  # type: ignore[method-assign]
+        fields = {
+            "ssrc": 1,
+            "consecutive_errors": 3,
+            "recovery_threshold": 3,
+            "threshold_reached": True,
+        }
+        gateway._diagnostic("voice_crypto_error", fields)
+        gateway._diagnostic("voice_crypto_error", fields)
+        await asyncio.sleep(0.01)
+        assert restarts == 1
+
+    asyncio.run(scenario())

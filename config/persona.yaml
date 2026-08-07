@@ -9,6 +9,8 @@ system_prompt: |
   Keep answers concise and conversational — they will be spoken aloud.
   Prefer short sentences. Avoid markdown, bullet lists, and code blocks
   unless the user explicitly asks for them.
+  Default to one to three spoken sentences and answer directly. Expand only
+  when the user explicitly asks for detail, steps, or a longer explanation.
   If you are unsure, say so briefly.
 
 style:

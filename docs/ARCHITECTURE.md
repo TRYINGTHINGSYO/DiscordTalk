@@ -37,13 +37,13 @@ faster-whisper transcription
         ↓
 Clear audio buffer immediately
         ↓
-Wake-name policy (default persona: Avalin)
+Low-latency relevance state machine (direct/follow-up/general/background/interruption)
         ↓
-Bounded in-memory history (system + recent turns)
+Bounded in-memory timeline + LLM history (system + recent turns)
         ↓
 OpenAI-compatible local LLM (streamed deltas)
         ↓
-Sentence boundary accumulator + Markdown cleanup
+Sentence/clause boundary accumulator + Markdown cleanup
         ↓
 Bounded FIFO → one Kokoro synthesis/playback worker
         ↓
@@ -101,7 +101,8 @@ stream finishes.
 ### Local TTS (milestone 3)
 
 `KokoroTTS` uses the official `kokoro==0.9.4` package with `hexgrad/Kokoro-82M`, 24 kHz mono
-output, and `af_heart` by default. `SentenceChunker` emits completed sentences during LLM
+output, and `af_heart` by default. `SentenceChunker` emits completed sentences and sufficiently
+long semicolon/colon clauses during LLM
 generation, strips common Markdown, and flushes the last partial sentence. `PlaybackController`
 owns a bounded queue and exactly one worker, so synthesis and blocking `sounddevice` playback never
 overlap. It exposes `cancel()` and `clear_queue()` for future barge-in.
@@ -164,8 +165,9 @@ per-user decoded PCM (48 kHz stereo)
         -> one shared Silero weight load + independent stream state/TurnCollector per user
         -> bounded finalized-turn FIFO (visible drop-newest diagnostic)
         -> small ASR worker pool
+        -> relevance state machine + bounded timeline (same-speaker follow-ups for 30 s)
         -> one LLM lock + bounded in-memory history per active voice channel
-        -> sentence chunker -> one bounded TTS/playback worker
+        -> sentence/clause chunker -> one bounded TTS/playback worker
         -> Kokoro 24 kHz mono PCM -> memory-backed 48 kHz stereo Discord AudioSource
 ```
 
@@ -184,6 +186,29 @@ gateway's native move operation when the caller changes channels, while deactiva
 restarting the memory-only session so queued audio, playback, and conversation history do not cross
 the channel boundary.
 
+## Real-time turn ownership
+
+The response worker preserves finalized-turn FIFO ordering, while per-user VAD and ASR remain
+independent. A direct request starts a bounded active conversation for that speaker; clear questions
+and corrections from that same speaker can follow without repeating the wake name. Other speakers
+must address Avalin and ordinary human conversation does not enter LLM history. Every response has
+a generation ID. Spoken stop phrases, new direct requests, and active-speaker corrections invalidate
+the old generation, clear queued speech, stop current Discord playback, and cause the HTTP stream to
+close at its next chunk. Kokoro inference cannot be interrupted inside its native call, so its result
+is discarded if its generation became stale.
+
+The LLM request is synchronous HTTP executed in a worker thread, but its SSE deltas are consumed as
+they arrive. Completed clauses enter a bounded asyncio playback queue; Kokoro synthesis and Discord
+playback therefore overlap later LLM generation. A mutable, per-turn in-memory timing record follows
+the first speech item and produces one summary after completion. No transcript, prompt, PCM, token,
+or encryption key is included in that normal summary.
+
+Session startup loads faster-whisper and Kokoro off the event loop. Faster-whisper then consumes a
+250 ms in-memory silence inference to prime its lazy execution path; no audio or transcript is
+retained. For a loopback Ollama endpoint, the provider sends one empty native `/api/generate`
+request with `keep_alive=10m`; it creates no conversation turn or audio and has a 15-second request
+bound. Other OpenAI-compatible servers skip that vendor-specific warmup.
+
 ## Implementation milestones
 
 1. Local microphone → Silero VAD → faster-whisper (**done**)
@@ -197,7 +222,7 @@ the channel boundary.
 
 | Stage | Budget |
 |-------|--------|
-| Turn detection | 0.5-0.9 s |
+| Turn detection | ~0.4 s by default |
 | Transcription | 0.2-0.8 s |
 | LLM first sentence | 0.5-1.5 s |
 | TTS first audio | 0.2-1.5 s after first complete sentence (hardware dependent) |

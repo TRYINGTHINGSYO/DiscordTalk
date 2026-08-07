@@ -109,6 +109,7 @@ class DAVEOpusDecryptor:
         transport_decrypt: Callable[[object], bytes],
         media_type: object,
         opus_silence: bytes,
+        crypto_error_threshold: int = 10,
         on_diagnostic: DiagnosticCallback | None = None,
     ) -> None:
         self.voice_client = voice_client
@@ -116,12 +117,32 @@ class DAVEOpusDecryptor:
         self.media_type = media_type
         self.opus_silence = opus_silence
         self.on_diagnostic = on_diagnostic
+        self.crypto_error_threshold = max(2, crypto_error_threshold)
+        self._transport_crypto_errors = 0
         self._active_users: set[int] = set()
         self._unknown_ssrcs: set[int] = set()
         self._failed_users: set[int] = set()
 
     def __call__(self, packet: object) -> bytes:
-        payload = self.transport_decrypt(packet)
+        try:
+            payload = self.transport_decrypt(packet)
+        except Exception as exc:
+            if type(exc).__name__ != "CryptoError":
+                raise
+            self._transport_crypto_errors += 1
+            self._diagnostic(
+                "voice_crypto_error",
+                {
+                    "ssrc": int(packet.ssrc),
+                    "consecutive_errors": self._transport_crypto_errors,
+                    "recovery_threshold": self.crypto_error_threshold,
+                    "threshold_reached": (
+                        self._transport_crypto_errors >= self.crypto_error_threshold
+                    ),
+                },
+            )
+            return self.opus_silence
+        self._transport_crypto_errors = 0
         self._diagnostic("rtp_packet_observed", {"ssrc": int(packet.ssrc)})
         connection = getattr(self.voice_client, "_connection", None)
         session = getattr(connection, "dave_session", None)
@@ -211,6 +232,7 @@ def build_dave_voice_client_class(
     *,
     on_diagnostic: DiagnosticCallback | None = None,
     on_voice_ready: VoiceReadyCallback | None = None,
+    crypto_error_threshold: int = 10,
 ) -> type:
     """Return a VoiceRecvClient that DAVE-decrypts Opus before decoding it."""
     try:
@@ -272,6 +294,7 @@ def build_dave_voice_client_class(
                 transport_decrypt=self.decryptor.decrypt_rtp,
                 media_type=davey.MediaType.audio,
                 opus_silence=rtp.OPUS_SILENCE,
+                crypto_error_threshold=crypto_error_threshold,
                 on_diagnostic=on_diagnostic,
             )
 

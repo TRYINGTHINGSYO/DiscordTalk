@@ -6,22 +6,21 @@ import sys
 from pathlib import Path
 
 import numpy as np
-import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
 sys.path.insert(0, str(SRC))
 
-from discordtalk.providers.asr.base import ASRConfig
-from discordtalk.providers.asr.device import resolve_asr_device
-from discordtalk.providers.asr.faster_whisper_provider import EchoStubASR
-from discordtalk.voice.capture import TurnCollector
-from discordtalk.voice.io import f32_to_pcm16_bytes
 from discordtalk.core.config.settings import ResponseMode, Settings
 from discordtalk.core.conversation.events import AudioUtterance, SpeakerRef, Transcript
 from discordtalk.core.conversation.policy import DecisionAction, ResponsePolicy
+from discordtalk.providers.asr.base import ASRConfig
+from discordtalk.providers.asr.device import resolve_asr_device
+from discordtalk.providers.asr.faster_whisper_provider import EchoStubASR, FasterWhisperASR
 from discordtalk.providers.vad.base import VADConfig, VADResult, VADState
 from discordtalk.providers.vad.providers import EnergyStubVAD
+from discordtalk.voice.capture import TurnCollector
+from discordtalk.voice.io import f32_to_pcm16_bytes
 
 
 def _speaker() -> SpeakerRef:
@@ -71,6 +70,35 @@ def test_echo_stub_empty_audio_returns_empty_text() -> None:
     transcript = asr.transcribe(utterance)
     assert transcript.text == ""
     assert transcript.duration_s == 0.0
+
+
+def test_faster_whisper_warmup_executes_with_memory_only_silence() -> None:
+    class Model:
+        def __init__(self) -> None:
+            self.audio: np.ndarray | None = None
+            self.consumed = False
+
+        def transcribe(self, audio, **kwargs):
+            self.audio = audio
+
+            def segments():
+                self.consumed = True
+                if False:
+                    yield None
+
+            return segments(), object()
+
+    provider = FasterWhisperASR(ASRConfig(model="test", sample_rate=16_000))
+    model = Model()
+    provider._model = model
+
+    provider.warmup()
+
+    assert model.audio is not None
+    assert model.audio.dtype == np.float32
+    assert model.audio.shape == (4_000,)
+    assert not model.audio.any()
+    assert model.consumed
 
 
 def test_maximum_utterance_cutoff() -> None:

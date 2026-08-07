@@ -18,6 +18,15 @@ Reference notes for DiscordTalk's recommended stack (default persona: Avalin). P
 - Discord's voice guide says channel moves can reuse an endpoint while issuing a new token and that
   the previous voice session cannot be reused. Sink generations are therefore rebuilt after a
   non-resumed transport handshake, including moves, while true voice Resume preserves DAVE state.
+- The extension's `opus` “packets were lost being flushed” warning is emitted by its per-SSRC
+  jitter/decoder buffer when sequence gaps remain at flush time. Occasional UDP loss is expected;
+  DiscordTalk aggregates it over 30 seconds and keeps the stream alive. Persistent decoder failures
+  still use reset/restart thresholds.
+- The extension's reader catches PyNaCl `CryptoError` during RTP transport decryption before Opus.
+  Its own DEBUG detail includes packet bytes and the voice secret key, so DiscordTalk always rejects
+  that detail and aggregates the safe count. Ten consecutive errors request one receive-sink rebuild,
+  with a five-second cooldown. discord.py remains the sole voice-WebSocket reconnect owner; sustained
+  errors after a fresh sink/handshake remain an upstream compatibility or network diagnostic.
 - Decoded sink PCM is 48 kHz stereo. Each user's stream is independently converted to 16 kHz mono
   before VAD/ASR. Playback uses a memory-backed PCM `AudioSource`, so it creates no temp files or
   FFmpeg subprocess; the checker still detects FFmpeg for future encoded-media paths.
@@ -32,7 +41,9 @@ Reference notes for DiscordTalk's recommended stack (default persona: Avalin). P
 - The packaged TorchScript weights load once per provider pool. Each Discord user gets an
   independent cloned streaming model because Silero stores recurrent state on the model object;
   turn completion calls `reset_states()` without another model or hub load.
-- Finalize a turn after ~500–900 ms silence (`DISCORDTALK_VAD_SILENCE_MS=700` default).
+- Finalize a turn after 400 ms silence by default, reject speech shorter than 180 ms, and force a
+  turn at 30 seconds. These are operator-configurable and intentionally avoid multi-second endpoint
+  latency; very long mid-sentence pauses can still create two turns.
 - Upstream: https://github.com/snakers4/silero-vad
 
 ## ASR
@@ -79,7 +90,10 @@ llama.cpp `llama-server` is the stronger long-term local deploy option once stab
 
 Health checks use `GET /v1/models`, never a full chat request. Chat failures are separated into
 connection, timeout, missing-model, invalid-response, and empty-response errors. Streaming uses
-OpenAI-style SSE `data:` chunks and accumulates the final assistant turn in memory.
+OpenAI-style SSE `data:` chunks and accumulates the final assistant turn in memory. Ollama's
+OpenAI-compatible endpoint supports `reasoning_effort`; DiscordTalk defaults it to `none` for Qwen3
+voice turns so hidden reasoning does not delay the first speakable token. Set it empty or to `low`,
+`medium`, or `high` when deliberate reasoning is more important than voice latency.
 
 ## TTS
 
@@ -98,6 +112,13 @@ Primary (speed first): **Hexgrad Kokoro 82M**, using the official Python distrib
 The local stream feeds a bounded FIFO serviced by one synthesis/playback worker. This prevents
 overlapping speech while allowing the LLM to continue producing later sentences. Playback and the
 queue can be canceled; Kokoro model inference itself is not yet preemptible.
+
+Kokoro's English pipeline primarily uses Misaki G2P. A fallback eSpeak/phonemizer path can emit
+`words count mismatch` when orthographic and phoneme word alignment differs; phonemizer's own
+implementation still returns the phonemized text in ignore mode. DiscordTalk suppresses only that
+exact known alignment warning at normal log level, leaving every other phonemizer/Kokoro warning
+visible. If pronunciation quality is wrong, reproduce with the exact text and treat it as a G2P
+quality issue rather than globally muting warnings.
 
 Later quality upgrades:
 

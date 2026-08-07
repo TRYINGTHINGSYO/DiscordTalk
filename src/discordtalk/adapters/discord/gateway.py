@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 from collections.abc import Callable
+from time import monotonic
 
 import numpy as np
 
@@ -47,10 +49,14 @@ class DiscordPyVoiceGateway(DiscordVoiceGateway):
         client: object,
         *,
         receive_enabled: bool = True,
+        crypto_error_threshold: int = 10,
+        recovery_cooldown_seconds: float = 5.0,
         on_diagnostic: Callable[[str, dict[str, object]], None] | None = None,
     ) -> None:
         self.client = client
         self.receive_enabled = receive_enabled
+        self.crypto_error_threshold = max(2, crypto_error_threshold)
+        self.recovery_cooldown_seconds = max(1.0, recovery_cooldown_seconds)
         self.on_diagnostic = on_diagnostic
         self._handler: AudioPacketHandler | None = None
         self._voice_client: object | None = None
@@ -61,11 +67,14 @@ class DiscordPyVoiceGateway(DiscordVoiceGateway):
         self._packet_count = 0
         self._dropped_packet_count = 0
         self._decode_error_count = 0
+        self._crypto_error_count = 0
         self._connect_lock = asyncio.Lock()
         self._receive_lock = asyncio.Lock()
         self._receive_requested = False
         self._receive_sink_generation = 0
         self._receive_refresh_task: asyncio.Task[None] | None = None
+        self._crypto_recovery_task: asyncio.Task[None] | None = None
+        self._last_crypto_recovery_at = 0.0
         self._intentional_disconnect = False
         self._connection_expected = False
 
@@ -126,6 +135,10 @@ class DiscordPyVoiceGateway(DiscordVoiceGateway):
     @property
     def decode_error_count(self) -> int:
         return self._decode_error_count
+
+    @property
+    def crypto_error_count(self) -> int:
+        return self._crypto_error_count
 
     @property
     def voice_client_instance_count(self) -> int:
@@ -219,8 +232,47 @@ class DiscordPyVoiceGateway(DiscordVoiceGateway):
             enriched["dropped_packet_count"] = self._dropped_packet_count
             if self._dropped_packet_count != 1 and self._dropped_packet_count % 10:
                 return
+        elif event == "voice_crypto_error":
+            self._crypto_error_count += 1
+            self._dropped_packet_count += 1
+            enriched["crypto_error_count"] = self._crypto_error_count
+            enriched["dropped_packet_count"] = self._dropped_packet_count
+            if bool(enriched.get("threshold_reached")):
+                self._request_crypto_recovery()
+            elif self._crypto_error_count != 1 and self._crypto_error_count % 10:
+                return
         if self.on_diagnostic is not None:
             self.on_diagnostic(event, enriched)
+
+    def _request_crypto_recovery(self) -> None:
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+
+        def schedule() -> None:
+            task = self._crypto_recovery_task
+            if task is not None and not task.done():
+                return
+            if monotonic() - self._last_crypto_recovery_at < self.recovery_cooldown_seconds:
+                return
+            self._crypto_recovery_task = loop.create_task(
+                self._recover_receive_after_crypto_errors(),
+                name="discordtalk-crypto-recovery",
+            )
+
+        loop.call_soon_threadsafe(schedule)
+
+    async def _recover_receive_after_crypto_errors(self) -> None:
+        self._last_crypto_recovery_at = monotonic()
+        self._diagnostic(
+            "voice_crypto_recovery_requested",
+            {
+                "crypto_error_count": self._crypto_error_count,
+                "cooldown_seconds": self.recovery_cooldown_seconds,
+                "reconnect_owner": self.reconnect_owner,
+            },
+        )
+        await self.restart_receive()
 
     def note_channel_moved(self, channel_id: int) -> None:
         """Update cached state after an external Discord move event."""
@@ -348,11 +400,18 @@ class DiscordPyVoiceGateway(DiscordVoiceGateway):
                         "Wait for disconnect cleanup before joining again."
                     )
                 self._voice_client = None
+                factory_kwargs = {
+                    "on_diagnostic": self._diagnostic,
+                    "on_voice_ready": self._on_voice_ready,
+                }
+                if "crypto_error_threshold" in inspect.signature(
+                    build_dave_voice_client_class
+                ).parameters:
+                    factory_kwargs["crypto_error_threshold"] = self.crypto_error_threshold
                 receive_client = build_dave_voice_client_class(
                     discord,
                     voice_recv,
-                    on_diagnostic=self._diagnostic,
-                    on_voice_ready=self._on_voice_ready,
+                    **factory_kwargs,
                 )
                 self._voice_client = await channel.connect(cls=receive_client)
             self._channel_id = channel_id
@@ -361,6 +420,7 @@ class DiscordPyVoiceGateway(DiscordVoiceGateway):
                 self._packet_count = 0
                 self._dropped_packet_count = 0
                 self._decode_error_count = 0
+                self._crypto_error_count = 0
             instance_count = self.voice_client_instance_count
             if instance_count != 1:
                 raise RuntimeError(
@@ -547,6 +607,11 @@ class DiscordPyVoiceGateway(DiscordVoiceGateway):
             if refresh_task is not None and not refresh_task.done():
                 refresh_task.cancel()
                 await asyncio.gather(refresh_task, return_exceptions=True)
+            crypto_task = self._crypto_recovery_task
+            self._crypto_recovery_task = None
+            if crypto_task is not None and not crypto_task.done():
+                crypto_task.cancel()
+                await asyncio.gather(crypto_task, return_exceptions=True)
             client = self._voice_client
             guild_id = self.connected_guild_id
             channel_id = self._channel_id
