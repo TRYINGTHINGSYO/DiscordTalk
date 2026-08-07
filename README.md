@@ -4,7 +4,7 @@ Modular **local voice assistant** and **Discord voice-channel** framework.
 
 - **Repository / product:** DiscordTalk  
 - **Python package:** `discordtalk`  
-- **Default persona:** Avalin (fully customizable via `config/persona.yaml`)  
+- **Default persona:** Avalin (name, wake names, voice, and model in `config/assistant.json`)
 - **CLI:** `discordtalk`, `discordtalk-local`, `discordtalk-discord`, `discordtalk-check`
 
 Clone it, change the persona, and run your own assistant without renaming the codebase.
@@ -45,8 +45,9 @@ Clone it, change the persona, and run your own assistant without renaming the co
 
 ### 2. Create a virtualenv and install
 
+Open PowerShell in the DiscordTalk folder, then run:
+
 ```powershell
-cd C:\Users\Blake\source\discordtalk
 py -3.11 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -U pip
@@ -63,6 +64,9 @@ Copy-Item .env.example .env
 ```
 
 Env vars use the `DISCORDTALK_*` prefix. Keep privacy flags `false` unless you knowingly opt in.
+Discord tokens and advanced settings stay in `.env`. For the normal choices, double-click
+`configure-discordtalk.bat`, or edit `config/assistant.json` directly. The editor lists the Ollama
+models currently installed on this computer and all supported Kokoro English voices.
 
 For Ollama on an RTX 5070 Ti, start with `qwen3:8b`:
 
@@ -265,6 +269,11 @@ local model, then starts the bot in the visible console. It starts `ollama serve
 **DiscordTalk - Ollama** window only when the local API is not already available; it never invokes
 `pip`, creates or rebuilds an environment, or prints `.env` secrets.
 
+To change the assistant's name, wake names, spoken voice, voice speed, or local Ollama model,
+double-click `configure-discordtalk.bat`. It saves only non-secret choices to
+`config/assistant.json`; restart DiscordTalk afterward. All launchers resolve paths from their own
+folder, so the project can be cloned or moved without editing a machine-specific path.
+
 For a diagnostic pass that does not connect the bot to Discord:
 
 ```powershell
@@ -286,6 +295,19 @@ silently selecting another Python installation. Environment repair or dependency
 explicit, one-time maintenance action and are never part of normal startup.
 
 ## Configuration
+
+The easiest configuration file is [`config/assistant.json`](config/assistant.json):
+
+```json
+{
+  "assistant": { "name": "Avalin", "wake_names": ["Avalin"] },
+  "voice": { "enabled": true, "name": "af_heart", "speed": 1.0 },
+  "model": { "name": "qwen3:8b" }
+}
+```
+
+These JSON choices override the matching `.env` values. The model must appear in `ollama list`.
+Keep secrets such as the Discord token in `.env`, never in `assistant.json`.
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
@@ -338,7 +360,8 @@ explicit, one-time maintenance action and are never part of normal startup.
 | `DISCORD_VOICE_DEBUG` | `false` | Detailed privacy-safe voice diagnostics |
 | `LOG_LEVEL` | `INFO` | Normal host log level |
 
-Persona: [`config/persona.yaml`](config/persona.yaml) (Avalin by default).
+Detailed persona prompt: [`config/persona.yaml`](config/persona.yaml). The `{assistant_name}` token
+is filled from `config/assistant.json` at startup.
 
 ## Package layout
 

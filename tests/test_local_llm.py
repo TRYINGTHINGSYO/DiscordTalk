@@ -133,11 +133,11 @@ def test_ollama_warmup_keeps_model_loaded_without_chat_generation() -> None:
 def test_discord_speaker_name_is_safely_attached_to_openai_user_message() -> None:
     provider = _provider(lambda _request: httpx.Response(200))
     payload = provider._payload(
-        [ChatMessage(role="user", content="Hello", speaker_id="Blake Display")],
+        [ChatMessage(role="user", content="Hello", speaker_id="Sample Display")],
         stream=True,
     )
     assert payload["messages"] == [
-        {"role": "user", "content": "Hello", "name": "Blake_Display"}
+        {"role": "user", "content": "Hello", "name": "Sample_Display"}
     ]
 
 

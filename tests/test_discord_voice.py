@@ -1301,11 +1301,11 @@ def test_duplicate_finalized_transcript_is_posted_once() -> None:
 def test_transcript_message_uses_display_name_and_safe_fallback() -> None:
     named = Transcript(
         utterance_id="named",
-        speaker=SpeakerRef("42", "FSBLAKER", "discord", "20", "10"),
+        speaker=SpeakerRef("42", "Sample User", "discord", "20", "10"),
         text="what are we doing tonight?",
     )
     assert format_transcript_message(named) == (
-        "🎤 **FSBLAKER:** what are we doing tonight?"
+        "🎤 **Sample User:** what are we doing tonight?"
     )
 
     fallback = Transcript(
@@ -1341,12 +1341,12 @@ def test_transcript_publisher_uses_active_session_channel_fallback() -> None:
         publisher.set_fallback_channel_id(55)
         transcript = Transcript(
             utterance_id="fallback-channel",
-            speaker=SpeakerRef("42", "FSBLAKER", "discord", "20", "10"),
+            speaker=SpeakerRef("42", "Sample User", "discord", "20", "10"),
             text="hello",
         )
         assert await publisher(transcript) == 55
         assert client.lookups == [55]
-        assert channel.messages == ["🎤 **FSBLAKER:** hello"]
+        assert channel.messages == ["🎤 **Sample User:** hello"]
 
     asyncio.run(scenario())
 

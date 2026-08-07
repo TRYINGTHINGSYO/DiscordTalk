@@ -9,7 +9,7 @@ description = "DiscordTalk — modular local voice assistant and Discord voice-c
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
-authors = [{ name = "Blake" }]
+authors = [{ name = "DiscordTalk contributors" }]
 dependencies = [
   "pydantic>=2.6",
   "pydantic-settings>=2.2",

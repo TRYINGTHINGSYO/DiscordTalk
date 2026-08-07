@@ -347,7 +347,10 @@ def build_discord_stack(
     )
     adapter = DiscordAdapter(
         gateway,
-        consent=ConsentState(transcription_active=False),
+        consent=ConsentState(
+            transcription_active=False,
+            assistant_name=settings.discordtalk_assistant_name,
+        ),
         self_guard=guard,
         allowed_channel_ids=settings.discord_allowed_channel_ids,
         on_diagnostic=privacy_safe_log,
@@ -405,6 +408,7 @@ def build_discord_stack(
         session=session,
         guild_id=guild_id,
         announce_listening=settings.discordtalk_discord_announce_listening,
+        assistant_name=settings.discordtalk_assistant_name,
         on_diagnostic=privacy_safe_log,
     )
     return gateway, adapter, session, commands
@@ -440,6 +444,7 @@ async def run_live(
         transcript_publisher = DiscordTranscriptPublisher(
             client=client,
             guild_id=guild_id,
+            assistant_name=settings.discordtalk_assistant_name,
             configured_channel_id=settings.discord_transcript_channel_id,
             display=TranscriptDisplay(settings.discord_transcript_display.lower()),
         )

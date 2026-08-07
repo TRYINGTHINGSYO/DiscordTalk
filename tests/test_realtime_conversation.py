@@ -20,7 +20,7 @@ from discordtalk.core.conversation.events import SpeakerRef, Transcript
 from discordtalk.voice.playback import SentenceChunker
 
 
-def transcript(text: str, *, user_id: str = "1", name: str = "Blake", uid: str = "u"):
+def transcript(text: str, *, user_id: str = "1", name: str = "Sample User", uid: str = "u"):
     return Transcript(
         utterance_id=uid,
         speaker=SpeakerRef(user_id=user_id, display_name=name, source="discord"),
@@ -193,7 +193,7 @@ def test_rolling_transcript_and_final_ai_response_use_one_message() -> None:
         await publisher.publish_assistant("Hello there.")
         assert len(channel.sent) == 1
         assert len(channel.sent[0].edits) == 1
-        assert "Blake" in channel.sent[0].content
+        assert "Sample User" in channel.sent[0].content
         assert "Avalin" in channel.sent[0].content
 
     asyncio.run(scenario())
