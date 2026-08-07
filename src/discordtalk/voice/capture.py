@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from time import time
+from time import monotonic
 
 from discordtalk.core.conversation.events import AudioUtterance, SpeakerRef
 from discordtalk.providers.vad.base import VADResult, VADState
@@ -19,8 +19,8 @@ class TurnCollector:
 
     speaker: SpeakerRef
     sample_rate: int
-    max_utterance_s: float = 20.0
-    min_speech_ms: int = 250
+    max_utterance_s: float = 30.0
+    min_speech_ms: int = 180
     _chunks: list[bytes] = field(default_factory=list)
     _started_at: float | None = None
     _active: bool = False
@@ -50,7 +50,7 @@ class TurnCollector:
         if vad.speech_started and not self._active:
             self.clear()
             self._active = True
-            self._started_at = time()
+            self._started_at = monotonic()
 
         if self._active and pcm16_mono:
             self._chunks.append(pcm16_mono)
@@ -65,7 +65,7 @@ class TurnCollector:
         # Keep buffering during speech; ignore pure silence when inactive.
         if vad.state is VADState.SPEECH and not self._active:
             self._active = True
-            self._started_at = time()
+            self._started_at = monotonic()
             if pcm16_mono:
                 self._chunks.append(pcm16_mono)
                 self._samples += len(pcm16_mono) // 2
@@ -80,8 +80,8 @@ class TurnCollector:
 
     def _finalize(self, *, reason: str) -> AudioUtterance | None:
         pcm = b"".join(self._chunks)
-        started = self._started_at or time()
-        ended = time()
+        started = self._started_at or monotonic()
+        ended = monotonic()
         duration_ms = (len(pcm) / 2 / self.sample_rate) * 1000.0 if self.sample_rate else 0.0
         self.clear()
         if duration_ms < self.min_speech_ms or not pcm:

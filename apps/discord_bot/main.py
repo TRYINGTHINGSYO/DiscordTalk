@@ -195,6 +195,28 @@ def _configuration(settings, guild_override: int | None = None) -> tuple[int | N
         _channels = settings.discord_allowed_channel_ids
     except ValueError:
         errors.append("DISCORDTALK_DISCORD_ALLOWED_CHANNEL_IDS must be comma-separated integers.")
+    try:
+        _transcript_channel_id = settings.discord_transcript_channel_id
+    except ValueError:
+        errors.append("DISCORDTALK_DISCORD_TRANSCRIPT_CHANNEL_ID must be an integer.")
+    if settings.effective_discord_transcript_mode not in {"off", "smart", "all"}:
+        errors.append("DISCORD_TRANSCRIPT_MODE must be off, smart, or all.")
+    if settings.discord_transcript_display.strip().lower() not in {"messages", "rolling"}:
+        errors.append("DISCORD_TRANSCRIPT_DISPLAY must be messages or rolling.")
+    if settings.voice_crypto_error_threshold < 2:
+        errors.append("VOICE_CRYPTO_ERROR_THRESHOLD must be at least 2.")
+    if settings.voice_recovery_cooldown_seconds < 1:
+        errors.append("VOICE_RECOVERY_COOLDOWN_SECONDS must be at least 1.")
+    if settings.discordtalk_llm_reasoning_effort.strip().lower() not in {
+        "",
+        "none",
+        "low",
+        "medium",
+        "high",
+    }:
+        errors.append(
+            "DISCORDTALK_LLM_REASONING_EFFORT must be empty, none, low, medium, or high."
+        )
     if settings.discordtalk_discord_max_concurrent_turns < 1:
         errors.append("DISCORDTALK_DISCORD_MAX_CONCURRENT_TURNS must be at least 1.")
     if settings.discordtalk_discord_turn_queue_size < 1:
@@ -221,6 +243,14 @@ def print_configuration(settings, *, guild_id: int | None, errors: list[str]) ->
     print(f"  auto_reconnect={settings.discordtalk_discord_auto_reconnect}")
     print(f"  response_mode={settings.discordtalk_discord_response_mode.value}")
     print(f"  announce_listening={settings.discordtalk_discord_announce_listening}")
+    print(f"  transcript_mode={settings.effective_discord_transcript_mode}")
+    print(f"  transcript_display={settings.discord_transcript_display}")
+    print(f"  post_ai_responses={settings.discord_post_ai_responses}")
+    try:
+        transcript_channel = settings.discord_transcript_channel_id
+    except ValueError:
+        transcript_channel = "(invalid)"
+    print(f"  transcript_channel_id={transcript_channel or '(activation channel)'}")
     print(
         "  queues="
         f"packets:{settings.discordtalk_discord_packet_queue_size}, "
@@ -234,7 +264,10 @@ def print_configuration(settings, *, guild_id: int | None, errors: list[str]) ->
         f"  tts={settings.discordtalk_tts_provider} "
         f"enabled={settings.discordtalk_tts_enabled} voice={settings.discordtalk_tts_voice}"
     )
-    print("  privacy=memory-only audio; no recording or transcript persistence")
+    print(
+        "  privacy=memory-only audio; no local transcript files; "
+        "Discord transcript messages follow server retention"
+    )
     print("  slash_commands=" + ",".join(f"/{name}" for name, _description in PLANNED_COMMANDS))
     if errors:
         for error in errors:
@@ -249,8 +282,10 @@ def build_discord_stack(
     *,
     guild_id: int | None,
     debug_transcripts: bool = False,
+    transcript_publisher=None,
 ):
     from discordtalk.adapters.discord import (
+        ConversationalTurnManager,
         DiscordAdapter,
         DiscordCommandService,
         DiscordPyVoiceGateway,
@@ -292,6 +327,7 @@ def build_discord_stack(
         temperature=settings.discordtalk_llm_temperature,
         max_tokens=settings.discordtalk_llm_max_tokens,
         system_prompt=system_prompt,
+        reasoning_effort=settings.discordtalk_llm_reasoning_effort,
     )
     selected_tts = settings.discordtalk_tts_provider if settings.discordtalk_tts_enabled else "disabled"
     tts_config = TTSConfig(
@@ -305,6 +341,8 @@ def build_discord_stack(
     gateway = DiscordPyVoiceGateway(
         client,
         receive_enabled=settings.discordtalk_discord_receive_enabled,
+        crypto_error_threshold=settings.voice_crypto_error_threshold,
+        recovery_cooldown_seconds=settings.voice_recovery_cooldown_seconds,
         on_diagnostic=privacy_safe_log,
     )
     adapter = DiscordAdapter(
@@ -350,6 +388,17 @@ def build_discord_stack(
         turn_queue_size=settings.discordtalk_discord_turn_queue_size,
         playback_queue_size=settings.discordtalk_tts_queue_size,
         debug_transcripts=debug_transcripts,
+        post_transcripts=settings.discordtalk_discord_post_transcripts,
+        transcript_mode=settings.effective_discord_transcript_mode,
+        post_ai_responses=settings.discord_post_ai_responses,
+        transcript_publisher=transcript_publisher,
+        turn_manager=ConversationalTurnManager(
+            wake_names=settings.wake_names or list(persona.get("wake_names", ["Avalin"])),
+            active_seconds=settings.avalin_active_conversation_seconds,
+            require_name_for_new_conversation=(
+                settings.avalin_require_name_for_new_conversation
+            ),
+        ),
     )
     commands = DiscordCommandService(
         adapter=adapter,
@@ -368,7 +417,13 @@ async def run_live(
     sync_commands: bool,
     debug_transcripts: bool = False,
 ) -> int:
-    from discordtalk.adapters.discord import CommandContext, ReceiveWatchdog, check_discord_imports
+    from discordtalk.adapters.discord import (
+        CommandContext,
+        DiscordTranscriptPublisher,
+        ReceiveWatchdog,
+        TranscriptDisplay,
+        check_discord_imports,
+    )
     from discordtalk.adapters.discord.runtime import privacy_safe_log
 
     discord, _voice_recv = check_discord_imports()
@@ -377,11 +432,23 @@ async def run_live(
     intents.voice_states = True
     client = discord.Client(intents=intents)
     tree = discord.app_commands.CommandTree(client)
+    transcript_publisher = None
+    if (
+        settings.effective_discord_transcript_mode != "off"
+        or settings.discord_post_ai_responses
+    ):
+        transcript_publisher = DiscordTranscriptPublisher(
+            client=client,
+            guild_id=guild_id,
+            configured_channel_id=settings.discord_transcript_channel_id,
+            display=TranscriptDisplay(settings.discord_transcript_display.lower()),
+        )
     gateway, adapter, session, commands = build_discord_stack(
         client,
         settings,
         guild_id=guild_id,
         debug_transcripts=debug_transcripts,
+        transcript_publisher=transcript_publisher,
     )
     guild_scope = discord.Object(id=guild_id) if guild_id is not None else None
 
@@ -400,6 +467,14 @@ async def run_live(
             operation,
             visible=visible,
             on_diagnostic=privacy_safe_log,
+        )
+
+    def remember_text_channel(interaction) -> None:
+        if transcript_publisher is None:
+            return
+        channel_id = getattr(interaction, "channel_id", None)
+        transcript_publisher.set_fallback_channel_id(
+            int(channel_id) if channel_id is not None else None
         )
 
     async def recover_receive() -> None:
@@ -445,6 +520,7 @@ async def run_live(
         ):
             watchdog.start()
         if joined and commands.current_channel_id:
+            remember_text_channel(interaction)
             privacy_safe_log(
                 "channel_joined",
                 {"guild_id": ctx.guild_id, "channel_id": commands.current_channel_id},
@@ -463,6 +539,8 @@ async def run_live(
             interaction, leave_authorized, visible=True
         )
         if left:
+            if transcript_publisher is not None:
+                transcript_publisher.clear_fallback_channel_id()
             privacy_safe_log(
                 "channel_left", {"guild_id": ctx.guild_id, "channel_id": ctx.voice_channel_id}
             )
@@ -470,7 +548,16 @@ async def run_live(
     @tree.command(name="activate", description="Announce and enable voice transcription.", guild=guild_scope)
     async def activate(interaction):
         ctx = context(interaction)
-        if await respond(interaction, lambda: commands.activate(ctx), visible=True):
+        previous_text_channel_id = (
+            transcript_publisher.fallback_channel_id
+            if transcript_publisher is not None
+            else None
+        )
+        remember_text_channel(interaction)
+        activated = await respond(interaction, lambda: commands.activate(ctx), visible=True)
+        if not activated and transcript_publisher is not None:
+            transcript_publisher.set_fallback_channel_id(previous_text_channel_id)
+        if activated:
             if settings.discordtalk_discord_auto_reconnect:
                 watchdog.start()
             privacy_safe_log(
@@ -626,21 +713,29 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from discordtalk.adapters.discord import configure_voice_library_logging
     from discordtalk.core.config import get_settings
 
     args = _build_parser().parse_args(argv)
+    settings = get_settings()
+    configured_level = getattr(
+        logging,
+        settings.log_level.strip().upper(),
+        logging.INFO,
+    )
     logging.basicConfig(
         level=(
-            logging.INFO
+            logging.DEBUG
             if args.verbose or args.voice_debug or args.debug_transcripts
-            else logging.WARNING
+            or settings.discord_voice_debug
+            else configured_level
         )
     )
-    if args.voice_debug:
+    configure_voice_library_logging()
+    if args.voice_debug or settings.discord_voice_debug:
         print("Discord voice diagnostics enabled (audio, transcripts, prompts, and token hidden).")
     if args.debug_transcripts:
         print("WARNING: transcript debug logging is enabled; do not share the host logs.")
-    settings = get_settings()
     guild_id, errors = _configuration(settings, args.guild_id)
     if args.dry_run or args.check_config:
         print_configuration(settings, guild_id=guild_id, errors=errors)

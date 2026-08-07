@@ -85,6 +85,25 @@ def check_discord(*, require_token: bool = True) -> bool:
         except ValueError:
             _fail("DISCORDTALK_DISCORD_ALLOWED_CHANNEL_IDS must contain integers")
             good = False
+        try:
+            transcript_channel_id = settings.discord_transcript_channel_id
+            mode = settings.effective_discord_transcript_mode
+            if mode not in {"off", "smart", "all"}:
+                _fail("DISCORD_TRANSCRIPT_MODE must be off, smart, or all")
+                good = False
+            elif mode != "off":
+                destination = transcript_channel_id or "the /activate session text channel"
+                _ok(
+                    f"Discord transcript mode={mode}, display="
+                    f"{settings.discord_transcript_display} ({destination})"
+                )
+            else:
+                _ok("Discord transcript posting disabled")
+            if settings.discord_post_ai_responses:
+                _ok("One final Avalin text response is enabled")
+        except ValueError:
+            _fail("DISCORDTALK_DISCORD_TRANSCRIPT_CHANNEL_ID must be an integer")
+            good = False
     except Exception as exc:  # noqa: BLE001 - checker reports malformed config safely
         _fail(f"Discord configuration failed ({type(exc).__name__})")
         return False

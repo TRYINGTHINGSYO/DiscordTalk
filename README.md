@@ -26,7 +26,8 @@ Clone it, change the persona, and run your own assistant without renaming the co
 - Wake-name activation (**Avalin** by default)
 - Swappable ASR / LLM / TTS / VAD providers
 - Minimal plugin registry (extensions not shipped yet)
-- Privacy-first defaults (no raw audio or transcript storage)
+- Privacy-first local handling (no raw audio or local transcript files)
+- Optional near-real-time final transcript messages in the active Discord text channel
 - Experimental per-user Discord receive isolated behind a replaceable gateway
 - Slash commands for join/leave, consent, opt-out, status, stop, and history clearing
 
@@ -220,6 +221,29 @@ diagnostics. Transcript text, encoded/decoded audio, prompts, generated speech, 
 excluded. `--debug-transcripts` is a separate explicit temporary opt-in and should only be used
 with private host logs.
 
+`DISCORD_TRANSCRIPT_MODE=smart` is the default: only meaningful direct Avalin requests,
+same-speaker follow-ups, and spoken interruptions are posted. `off` posts nothing; `all` is the
+debug mode for all meaningful finalized turns. Set `DISCORD_TRANSCRIPT_DISPLAY=rolling` to edit one
+bounded recent-conversation message instead of creating one message per turn. Set
+`DISCORDTALK_DISCORD_TRANSCRIPT_CHANNEL_ID` to a fixed text channel, or leave it empty to use the
+channel where `/join` or `/activate` was issued. These messages are not local transcript files, but
+they are Discord messages and follow that channel's server retention policy. With
+`DISCORD_POST_AI_RESPONSES=true`, Avalin posts one final text answer; it never streams token spam.
+
+After a wake-name request, the same speaker has a 30-second active-conversation window for clear
+questions and corrections such as “When?” or “No, I meant Arkansas.” Other speakers and ordinary
+human conversation remain ignored unless they address Avalin. While Avalin is speaking, “stop,”
+“wait,” “hold on,” “shut up,” and “never mind” cancel current/queued playback; a new direct request
+or same-speaker correction invalidates the old generation before it can play later. Run with
+`--voice-debug` for detailed events. Normal INFO logging emits one privacy-safe timing summary per
+answered turn; transcript and response text remain excluded unless `--debug-transcripts` is used.
+
+On voice-session startup, faster-whisper and the selected Kokoro voice load before listening.
+Faster-whisper also runs a 250 ms in-memory silence inference to prime lazy CUDA/CPU execution; no
+audio or transcript is retained. Loopback Ollama receives an empty, non-chat warmup request with
+`keep_alive=10m`; it produces no audio and adds nothing to history. That vendor-specific request has
+a 15-second timeout.
+
 Only one DiscordTalk process may connect to a configured guild at a time; a per-guild process lock
 rejects duplicate launches before Discord login. discord.py exclusively owns voice WebSocket
 reconnects. Close code `4006` means the voice session is no longer valid, so discord.py performs a
@@ -231,6 +255,35 @@ active voice-client count without secrets or media content.
 Silero uses the supported `silero-vad==6.2.1` package. Its weights load once per bot process;
 separate speakers receive independent streaming state cloned from that one in-memory model, and
 completed turns reset state without reloading the model.
+
+### 9. One-click Windows startup
+
+With the existing `.venv-tts` Python 3.11 environment and `.env` configured, double-click
+`start-discordtalk.bat`. The launcher uses its own folder as the repository root, checks the
+environment, Discord dependencies/configuration, Kokoro, speaker output, Ollama, and the configured
+local model, then starts the bot in the visible console. It starts `ollama serve` in a separate
+**DiscordTalk - Ollama** window only when the local API is not already available; it never invokes
+`pip`, creates or rebuilds an environment, or prints `.env` secrets.
+
+For a diagnostic pass that does not connect the bot to Discord:
+
+```powershell
+.\start-discordtalk.ps1 -PreflightOnly
+```
+
+Double-click `stop-discordtalk.bat` to stop the bot and any Ollama server that this launcher itself
+started. An Ollama server that was already running is left alone. To stop the bot while deliberately
+leaving launcher-owned Ollama running, use:
+
+```powershell
+.\stop-discordtalk.ps1 -KeepOllama
+```
+
+The launcher records only process IDs, process start times, and its repository path under the
+current user's local application-data folder. It never records tokens, prompts, transcripts, or
+audio. If `.venv-tts` is missing or damaged, the launcher stops with a concise error instead of
+silently selecting another Python installation. Environment repair or dependency updates remain an
+explicit, one-time maintenance action and are never part of normal startup.
 
 ## Configuration
 
@@ -245,9 +298,9 @@ completed turns reset state without reloading the model.
 | `DISCORDTALK_ASR_DEVICE` | `cuda` | `cuda` / `cpu` / `auto` |
 | `DISCORDTALK_ASR_COMPUTE_TYPE` | `float16` | Falls back to `int8` on CPU |
 | `DISCORDTALK_ASR_LANGUAGE` | `en` | Or `auto` |
-| `DISCORDTALK_VAD_SILENCE_MS` | `700` | End-of-turn silence |
-| `DISCORDTALK_VAD_MIN_SPEECH_MS` | `250` | Reject tiny noise fragments |
-| `DISCORDTALK_MAX_UTTERANCE_S` | `20` | Hard turn cutoff |
+| `DISCORDTALK_VAD_SILENCE_MS` | `400` | End-of-turn silence |
+| `DISCORDTALK_VAD_MIN_SPEECH_MS` | `180` | Reject tiny noise fragments |
+| `DISCORDTALK_MAX_UTTERANCE_S` | `30` | Hard turn cutoff |
 | `DISCORDTALK_MIC_DEVICE` | _(empty)_ | Device index/name |
 | `DISCORDTALK_LLM_PROVIDER` | `openai-compatible` | Local Chat Completions backend |
 | `DISCORDTALK_LLM_BASE_URL` | `http://127.0.0.1:11434/v1` | OpenAI-compatible API root |
@@ -256,6 +309,7 @@ completed turns reset state without reloading the model.
 | `DISCORDTALK_LLM_TIMEOUT_SECONDS` | `60` | Request/read timeout |
 | `DISCORDTALK_LLM_TEMPERATURE` | `0.7` | Sampling temperature |
 | `DISCORDTALK_LLM_MAX_TOKENS` | `300` | Maximum generated tokens |
+| `DISCORDTALK_LLM_REASONING_EFFORT` | `none` | Disable Qwen3 thinking latency for voice; empty/low/medium/high are available |
 | `DISCORDTALK_LLM_HISTORY_MAX_MESSAGES` | `12` | Recent user/assistant messages in memory |
 | `DISCORDTALK_TTS_ENABLED` | `false` in code; `true` in `.env.example` | Enable real TTS loading, synthesis, and playback |
 | `DISCORDTALK_TTS_PROVIDER` | `kokoro` | `kokoro`, `tone_stub`, or `disabled` |
@@ -272,6 +326,17 @@ completed turns reset state without reloading the model.
 | `DISCORDTALK_DISCORD_TURN_QUEUE_SIZE` | `4` | Bounded finalized-turn FIFO; excess is dropped visibly |
 | `DISCORDTALK_DISCORD_RESPONSE_MODE` | `wake_name` | Discord response policy |
 | `DISCORDTALK_DISCORD_ANNOUNCE_LISTENING` | `true` | Post activation/deactivation notices |
+| `DISCORDTALK_DISCORD_POST_TRANSCRIPTS` | `true` | Legacy master switch; false forces transcript mode off |
+| `DISCORDTALK_DISCORD_TRANSCRIPT_CHANNEL_ID` | _(empty)_ | Fixed transcript text channel; empty uses the `/join` or `/activate` channel |
+| `DISCORD_TRANSCRIPT_MODE` | `smart` | `off`, Avalin-relevant `smart`, or meaningful-turn debug `all` |
+| `DISCORD_TRANSCRIPT_DISPLAY` | `messages` | Separate messages or one edited `rolling` message |
+| `DISCORD_POST_AI_RESPONSES` | `true` | Post one final Avalin answer in text |
+| `AVALIN_ACTIVE_CONVERSATION_SECONDS` | `30` | Same-speaker follow-up window |
+| `AVALIN_REQUIRE_NAME_FOR_NEW_CONVERSATION` | `true` | Require Avalin's name to start a new exchange |
+| `VOICE_CRYPTO_ERROR_THRESHOLD` | `10` | Consecutive receive crypto errors before sink recovery |
+| `VOICE_RECOVERY_COOLDOWN_SECONDS` | `5` | Minimum spacing between receive recovery attempts |
+| `DISCORD_VOICE_DEBUG` | `false` | Detailed privacy-safe voice diagnostics |
+| `LOG_LEVEL` | `INFO` | Normal host log level |
 
 Persona: [`config/persona.yaml`](config/persona.yaml) (Avalin by default).
 
@@ -319,7 +384,7 @@ pytest
 2. Transcription → OpenAI-compatible local LLM (**done**)
 3. Ollama → local Kokoro TTS (**done**)
 4. Discord receive, per-user VAD/ASR, consent, wake policy, and streamed TTS (**done**)
-5. Microphone barge-in and stronger active-inference cancellation
+5. Local-microphone barge-in and stronger native inference cancellation
 6. Additional platform adapters and provider quality upgrades
 
 ## Known limitations
@@ -328,14 +393,14 @@ pytest
 - First load downloads the 82M model and selected voice from Hugging Face; offline first-run fails.
 - Kokoro generation cannot yet be canceled mid-inference, but current/queued playback can be stopped.
 - Sentence splitting is conservative and strips common Markdown, not every possible markup construct.
-- Microphone barge-in is not implemented yet.
+- Discord spoken barge-in is implemented; local-microphone barge-in is not.
 - Discord receive uses an alpha extension with no upstream stability guarantee; it is isolated so
   it can be replaced and includes a receive-state watchdog.
 - One bot process currently owns one active Discord voice-channel session at a time.
-- The mocked Discord pipeline is verified, but a live Discord server test has not yet been
-  performed; complete the private-server checklist before treating the adapter as production-ready.
-- Active ASR, LLM, and Kokoro calls are best-effort cancellable only between calls; `/stop` always
-  cancels current Discord playback and queued speech.
+- Live Discord receive has been exercised, but a controlled before/after latency benchmark has not
+  been captured; do not infer benchmark values from unit tests.
+- Streamed LLM generation is canceled at the next received chunk. Active faster-whisper and Kokoro
+  native inference calls are not preemptible; stale results/audio are discarded afterward.
 - History is intentionally process-local, so separate `--text` invocations do not share turns.
 - Health checks do not generate text or spoken audio and are not latency benchmarks.
 

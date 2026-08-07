@@ -41,8 +41,9 @@ def text_for_speech(text: str) -> str:
 class SentenceChunker:
     """Accumulate arbitrary LLM deltas and emit complete speakable sentences."""
 
-    def __init__(self, *, max_chars: int = 400) -> None:
-        self.max_chars = max(80, max_chars)
+    def __init__(self, *, min_clause_chars: int = 40, max_chars: int = 240) -> None:
+        self.min_clause_chars = max(20, min_clause_chars)
+        self.max_chars = max(self.min_clause_chars * 2, max_chars)
         self._buffer = ""
 
     @property
@@ -54,7 +55,7 @@ class SentenceChunker:
             self._buffer += piece
         ready: list[str] = []
         while self._buffer:
-            end = self._sentence_end(self._buffer)
+            end = self._sentence_end(self._buffer, self.min_clause_chars)
             if end is None and len(self._buffer) > self.max_chars:
                 end = self._soft_boundary(self._buffer)
             if end is None:
@@ -71,9 +72,9 @@ class SentenceChunker:
         return sentence or None
 
     @staticmethod
-    def _sentence_end(value: str) -> int | None:
+    def _sentence_end(value: str, min_clause_chars: int = 40) -> int | None:
         for index, char in enumerate(value):
-            if char not in ".!?\n":
+            if char not in ".!?;:\n":
                 continue
             if (
                 char == "."
@@ -85,6 +86,8 @@ class SentenceChunker:
             end = index + 1
             while end < len(value) and value[end] in "\"')]}":
                 end += 1
+            if char in ";:" and end < min_clause_chars:
+                continue
             if char == "\n" or end == len(value) or value[end].isspace():
                 return end
         return None

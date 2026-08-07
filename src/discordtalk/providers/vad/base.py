@@ -18,10 +18,10 @@ class VADState(str, Enum):
 @dataclass(slots=True)
 class VADConfig:
     sample_rate: int = 16_000
-    silence_ms: int = 700
+    silence_ms: int = 400
     speech_pad_ms: int = 120
     threshold: float = 0.5
-    min_speech_ms: int = 250
+    min_speech_ms: int = 180
 
 
 @dataclass(slots=True)

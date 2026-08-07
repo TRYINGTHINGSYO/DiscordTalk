@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterator
 from typing import Any
 from urllib.parse import urlsplit
@@ -46,7 +47,12 @@ def _to_openai_messages(
     for message in messages:
         if message.role not in {"system", "user", "assistant"}:
             raise LLMResponseError(f"Unsupported chat message role: {message.role!r}")
-        out.append({"role": message.role, "content": message.content})
+        item = {"role": message.role, "content": message.content}
+        if message.role == "user" and message.speaker_id:
+            safe_name = re.sub(r"[^a-zA-Z0-9_-]", "_", message.speaker_id).strip("_")
+            if safe_name:
+                item["name"] = safe_name[:64]
+        out.append(item)
     return out
 
 
@@ -129,13 +135,21 @@ class OpenAICompatibleLLM(LLMProvider):
         return self._client
 
     def _payload(self, messages: list[ChatMessage], *, stream: bool) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "model": self.config.model,
             "messages": _to_openai_messages(messages, self.config.system_prompt),
             "temperature": self.config.temperature,
             "max_tokens": self.config.max_tokens,
             "stream": stream,
         }
+        reasoning_effort = self.config.reasoning_effort.strip().lower()
+        if reasoning_effort:
+            if reasoning_effort not in {"none", "low", "medium", "high"}:
+                raise LLMResponseError(
+                    "DISCORDTALK_LLM_REASONING_EFFORT must be none, low, medium, high, or empty."
+                )
+            payload["reasoning_effort"] = reasoning_effort
+        return payload
 
     def chat(self, messages: list[ChatMessage]) -> str:
         client = self._require_client()
@@ -240,6 +254,29 @@ class OpenAICompatibleLLM(LLMProvider):
             return LLMHealthCheck(False, self.models_endpoint, "request timed out")
         except httpx.HTTPError as exc:
             return LLMHealthCheck(False, self.models_endpoint, f"unreachable ({exc})")
+
+    def warmup(self) -> None:
+        """Keep an Ollama model resident without generating a chat response."""
+        parsed = urlsplit(self.api_root)
+        if parsed.hostname not in {"127.0.0.1", "localhost"} or parsed.port != 11434:
+            return
+        endpoint = f"{parsed.scheme}://{parsed.netloc}/api/generate"
+        client = self._require_client()
+        try:
+            response = client.post(
+                endpoint,
+                json={
+                    "model": self.config.model,
+                    "prompt": "",
+                    "stream": False,
+                    "keep_alive": "10m",
+                },
+                timeout=min(15.0, self.config.timeout_seconds),
+            )
+        except httpx.HTTPError as exc:
+            _translate_transport_error(exc, endpoint)
+            raise AssertionError("unreachable")
+        _raise_for_status(response, self.config.model)
 
 
 class OllamaLLM(OpenAICompatibleLLM):
