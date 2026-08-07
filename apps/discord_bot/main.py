@@ -1,9 +1,10 @@
-"""Discord voice-channel bot entry point (scaffold)."""
+"""DiscordTalk live Discord voice bot and offline configuration CLI."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
 import sys
 from pathlib import Path
 
@@ -15,77 +16,403 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 
-def build_bot_context():
-    from discordtalk.core.config import ensure_runtime_dirs, get_settings, load_persona
-    from discordtalk.core.conversation.policy import ResponsePolicy
-    from discordtalk.adapters.discord import PLANNED_COMMANDS, DiscordAdapter, PlaceholderGateway
-    from discordtalk.core.privacy import ConsentState, PrivacyPolicy, SelfHearingGuard
-
-    settings = get_settings()
-    ensure_runtime_dirs(settings)
-    persona = load_persona(settings.discordtalk_persona_path)
-
-    consent = ConsentState(transcription_active=settings.discordtalk_auto_activate)
-    adapter = DiscordAdapter(
-        PlaceholderGateway(),
-        consent=consent,
-        self_guard=SelfHearingGuard(),
-        allowed_channel_ids=settings.allowed_channel_ids,
-    )
-    policy = ResponsePolicy(
-        mode=settings.discordtalk_response_mode,
-        wake_names=settings.wake_names or list(persona.get("wake_names", ["Avalin"])),
-    )
-    privacy = PrivacyPolicy(
-        store_raw_audio=settings.discordtalk_store_raw_audio,
-        store_transcripts=settings.discordtalk_store_transcripts,
-        delete_buffers_after_asr=settings.discordtalk_delete_buffers_after_asr,
-        ignore_self_audio=settings.discordtalk_ignore_self_audio,
-        require_activation_announcement=settings.discordtalk_require_activation_announcement,
-        auto_activate=settings.discordtalk_auto_activate,
-        allowed_channel_ids=settings.allowed_channel_ids,
-    )
-    return settings, adapter, policy, privacy, PLANNED_COMMANDS
+def _configuration(settings, guild_override: int | None = None) -> tuple[int | None, list[str]]:
+    errors: list[str] = []
+    try:
+        guild_id = guild_override or settings.configured_discord_guild_id
+    except ValueError:
+        guild_id = None
+        errors.append("DISCORDTALK_DISCORD_GUILD_ID must be an integer.")
+    try:
+        channels = settings.discord_allowed_channel_ids
+    except ValueError:
+        channels = []
+        errors.append("DISCORDTALK_DISCORD_ALLOWED_CHANNEL_IDS must be comma-separated integers.")
+    if not channels:
+        errors.append("At least one Discord voice channel must be allowlisted.")
+    if settings.discordtalk_discord_max_concurrent_turns < 1:
+        errors.append("DISCORDTALK_DISCORD_MAX_CONCURRENT_TURNS must be at least 1.")
+    if settings.discordtalk_discord_turn_queue_size < 1:
+        errors.append("DISCORDTALK_DISCORD_TURN_QUEUE_SIZE must be at least 1.")
+    if settings.discordtalk_discord_packet_queue_size < 1:
+        errors.append("DISCORDTALK_DISCORD_PACKET_QUEUE_SIZE must be at least 1.")
+    return guild_id, errors
 
 
-async def _async_main(*, dry_run: bool) -> int:
-    settings, adapter, policy, privacy, commands = build_bot_context()
+def print_configuration(settings, *, guild_id: int | None, errors: list[str]) -> None:
+    from discordtalk.adapters.discord.adapter import PLANNED_COMMANDS
 
-    print("DiscordTalk Discord bot")
-    print(f"  response_mode={policy.mode.value}")
-    print(f"  wake_names={policy.wake_names}")
-    print(f"  allowed_channels={settings.allowed_channel_ids or '(none - set allowlist)'}")
-    print(f"  store_raw_audio={privacy.store_raw_audio}")
-    print(f"  store_transcripts={privacy.store_transcripts}")
-    print(f"  auto_activate={privacy.auto_activate}")
-    print("  planned slash commands:")
-    for name, description in commands:
-        print(f"    /{name} - {description}")
-
-    if dry_run or not settings.discord_bot_token:
-        if not settings.discord_bot_token:
-            print("\nNo DISCORD_BOT_TOKEN set. Dry-run only.")
-        print("Discord.py + voice-recv wiring is milestone 4-5.")
-        return 0
-
+    print("DiscordTalk Discord voice configuration")
+    print(f"  token_configured={bool(settings.discord_token)} (value never displayed)")
+    print(f"  guild_id={guild_id or '(global commands)'}")
+    try:
+        channels = settings.discord_allowed_channel_ids
+    except ValueError:
+        channels = "(invalid)"
+    print(f"  allowed_channel_ids={channels}")
+    print(f"  receive_enabled={settings.discordtalk_discord_receive_enabled}")
+    print(f"  auto_reconnect={settings.discordtalk_discord_auto_reconnect}")
+    print(f"  response_mode={settings.discordtalk_discord_response_mode.value}")
+    print(f"  announce_listening={settings.discordtalk_discord_announce_listening}")
     print(
-        "\nToken present, but live discord.py client is not wired yet.\n"
-        "See docs/ARCHITECTURE.md milestones 4–9."
+        "  queues="
+        f"packets:{settings.discordtalk_discord_packet_queue_size}, "
+        f"turns:{settings.discordtalk_discord_turn_queue_size}, "
+        f"workers:{settings.discordtalk_discord_max_concurrent_turns}, "
+        f"playback:{settings.discordtalk_tts_queue_size}"
     )
-    _ = adapter
-    await asyncio.sleep(0)
+    print(f"  asr={settings.discordtalk_asr_provider}/{settings.discordtalk_asr_model}")
+    print(f"  llm={settings.discordtalk_llm_provider}/{settings.discordtalk_llm_model}")
+    print(
+        f"  tts={settings.discordtalk_tts_provider} "
+        f"enabled={settings.discordtalk_tts_enabled} voice={settings.discordtalk_tts_voice}"
+    )
+    print("  privacy=memory-only audio; no recording or transcript persistence")
+    print("  slash_commands=" + ",".join(f"/{name}" for name, _description in PLANNED_COMMANDS))
+    if errors:
+        for error in errors:
+            print(f"  [ERROR] {error}")
+    else:
+        print("  configuration=valid")
+
+
+def build_discord_stack(client, settings, *, guild_id: int | None):
+    from discordtalk.adapters.discord import (
+        DiscordAdapter,
+        DiscordCommandService,
+        DiscordPyVoiceGateway,
+        DiscordVoiceSession,
+        PerUserAudioRouter,
+    )
+    from discordtalk.adapters.discord.runtime import privacy_safe_log
+    from discordtalk.core.config import load_persona, load_system_prompt
+    from discordtalk.core.conversation import ConversationSession, ResponsePolicy
+    from discordtalk.core.privacy import ConsentState, PrivacyPolicy, SelfHearingGuard
+    from discordtalk.providers.asr import ASRConfig, create_asr
+    from discordtalk.providers.llm import LLMConfig, create_llm
+    from discordtalk.providers.tts import TTSConfig, create_tts
+    from discordtalk.providers.vad import VADConfig, create_vad
+
+    persona = load_persona(settings.discordtalk_persona_path)
+    system_prompt = load_system_prompt(
+        settings.discordtalk_persona_path, settings.discordtalk_prompts_path
+    )
+    asr_config = ASRConfig(
+        model=settings.discordtalk_asr_model,
+        device=settings.discordtalk_asr_device,
+        compute_type=settings.discordtalk_asr_compute_type,
+        language=settings.discordtalk_asr_language,
+        sample_rate=settings.discordtalk_asr_sample_rate,
+    )
+    vad_config = VADConfig(
+        sample_rate=settings.discordtalk_asr_sample_rate,
+        silence_ms=settings.discordtalk_vad_silence_ms,
+        speech_pad_ms=settings.discordtalk_vad_speech_pad_ms,
+        threshold=settings.discordtalk_vad_threshold,
+        min_speech_ms=settings.discordtalk_vad_min_speech_ms,
+    )
+    llm_config = LLMConfig(
+        base_url=settings.discordtalk_llm_base_url,
+        model=settings.discordtalk_llm_model,
+        api_key=settings.discordtalk_llm_api_key,
+        timeout_seconds=settings.discordtalk_llm_timeout_seconds,
+        temperature=settings.discordtalk_llm_temperature,
+        max_tokens=settings.discordtalk_llm_max_tokens,
+        system_prompt=system_prompt,
+    )
+    selected_tts = settings.discordtalk_tts_provider if settings.discordtalk_tts_enabled else "disabled"
+    tts_config = TTSConfig(
+        voice=settings.discordtalk_tts_voice,
+        speed=settings.discordtalk_tts_speed,
+        sample_rate=settings.discordtalk_tts_sample_rate,
+        device=settings.discordtalk_tts_device,
+        model="hexgrad/Kokoro-82M",
+    )
+    guard = SelfHearingGuard()
+    gateway = DiscordPyVoiceGateway(
+        client,
+        receive_enabled=settings.discordtalk_discord_receive_enabled,
+        on_diagnostic=privacy_safe_log,
+    )
+    adapter = DiscordAdapter(
+        gateway,
+        consent=ConsentState(transcription_active=False),
+        self_guard=guard,
+        allowed_channel_ids=settings.discord_allowed_channel_ids,
+    )
+    router = PerUserAudioRouter(
+        vad_factory=lambda: create_vad(settings.discordtalk_vad_provider, vad_config),
+        output_sample_rate=settings.discordtalk_asr_sample_rate,
+        max_utterance_s=settings.discordtalk_max_utterance_s,
+        min_speech_ms=settings.discordtalk_vad_min_speech_ms,
+    )
+    session = DiscordVoiceSession(
+        adapter=adapter,
+        router=router,
+        asr=create_asr(settings.discordtalk_asr_provider, asr_config),
+        llm=create_llm(settings.discordtalk_llm_provider, llm_config),
+        tts=create_tts(selected_tts, tts_config),
+        policy=ResponsePolicy(
+            mode=settings.discordtalk_discord_response_mode,
+            wake_names=settings.wake_names or list(persona.get("wake_names", ["Avalin"])),
+        ),
+        privacy=PrivacyPolicy(
+            store_raw_audio=False,
+            store_transcripts=False,
+            delete_buffers_after_asr=True,
+            ignore_self_audio=True,
+            require_activation_announcement=True,
+            auto_activate=False,
+            allowed_channel_ids=settings.discord_allowed_channel_ids,
+        ),
+        conversation=ConversationSession(
+            system_prompt=system_prompt,
+            max_messages=settings.discordtalk_llm_history_max_messages,
+        ),
+        tts_enabled=settings.discordtalk_tts_enabled,
+        max_concurrent_turns=settings.discordtalk_discord_max_concurrent_turns,
+        packet_queue_size=settings.discordtalk_discord_packet_queue_size,
+        turn_queue_size=settings.discordtalk_discord_turn_queue_size,
+        playback_queue_size=settings.discordtalk_tts_queue_size,
+    )
+    commands = DiscordCommandService(
+        adapter=adapter,
+        session=session,
+        guild_id=guild_id,
+        announce_listening=settings.discordtalk_discord_announce_listening,
+    )
+    return gateway, adapter, session, commands
+
+
+async def run_live(settings, *, guild_id: int | None, sync_commands: bool) -> int:
+    from discordtalk.adapters.discord import CommandContext, ReceiveWatchdog, check_discord_imports
+    from discordtalk.adapters.discord.runtime import privacy_safe_log
+
+    discord, _voice_recv = check_discord_imports()
+    intents = discord.Intents.none()
+    intents.guilds = True
+    intents.voice_states = True
+    client = discord.Client(intents=intents)
+    tree = discord.app_commands.CommandTree(client)
+    gateway, adapter, session, commands = build_discord_stack(client, settings, guild_id=guild_id)
+    guild_scope = discord.Object(id=guild_id) if guild_id is not None else None
+
+    def context(interaction) -> CommandContext:
+        voice = getattr(interaction.user, "voice", None)
+        channel = getattr(voice, "channel", None)
+        return CommandContext(
+            user_id=int(interaction.user.id),
+            guild_id=int(interaction.guild_id) if interaction.guild_id is not None else None,
+            voice_channel_id=int(channel.id) if channel is not None else None,
+        )
+
+    async def respond(
+        interaction, operation, *, visible: bool = False, defer: bool = False
+    ) -> bool:
+        try:
+            if defer:
+                await interaction.response.defer(ephemeral=not visible, thinking=True)
+            result = operation()
+            if asyncio.iscoroutine(result):
+                result = await result
+            if defer:
+                await interaction.followup.send(str(result), ephemeral=not visible)
+            else:
+                await interaction.response.send_message(str(result), ephemeral=not visible)
+            return True
+        except (PermissionError, ValueError, RuntimeError, LookupError) as exc:
+            if defer:
+                await interaction.followup.send(str(exc), ephemeral=True)
+            else:
+                await interaction.response.send_message(str(exc), ephemeral=True)
+        except Exception as exc:  # noqa: BLE001 - do not leak provider details to Discord
+            privacy_safe_log("command_error", {"error_type": type(exc).__name__})
+            message = "DiscordTalk could not complete that command. Check the private host logs."
+            if defer:
+                await interaction.followup.send(message, ephemeral=True)
+            else:
+                await interaction.response.send_message(message, ephemeral=True)
+        return False
+
+    watchdog = ReceiveWatchdog(
+        is_healthy=lambda: gateway.is_connected
+        and (not settings.discordtalk_discord_receive_enabled or gateway.is_listening),
+        recover=lambda: gateway.restart_receive()
+        if gateway.is_connected
+        else adapter.join(commands.current_channel_id),
+        interval_s=max(1.0, settings.discordtalk_discord_watchdog_timeout_seconds / 2),
+        on_diagnostic=privacy_safe_log,
+    )
+
+    @tree.command(name="join", description="Join your current allowlisted voice channel.", guild=guild_scope)
+    async def join(interaction):
+        ctx = context(interaction)
+        joined = await respond(
+            interaction, lambda: commands.join(ctx), visible=True, defer=True
+        )
+        if joined and commands.current_channel_id and settings.discordtalk_discord_auto_reconnect:
+            watchdog.start()
+            privacy_safe_log(
+                "channel_joined",
+                {"guild_id": ctx.guild_id, "channel_id": commands.current_channel_id},
+            )
+
+    @tree.command(name="leave", description="Leave voice and clear session memory.", guild=guild_scope)
+    async def leave(interaction):
+        ctx = context(interaction)
+
+        async def leave_authorized() -> str:
+            commands.authorize_same_channel(ctx)
+            await watchdog.stop()
+            return await commands.leave(ctx)
+
+        left = await respond(
+            interaction, leave_authorized, visible=True, defer=True
+        )
+        if left:
+            privacy_safe_log(
+                "channel_left", {"guild_id": ctx.guild_id, "channel_id": ctx.voice_channel_id}
+            )
+
+    @tree.command(name="activate", description="Announce and enable voice transcription.", guild=guild_scope)
+    async def activate(interaction):
+        ctx = context(interaction)
+        if await respond(interaction, lambda: commands.activate(ctx), visible=True):
+            privacy_safe_log(
+                "listening_activated",
+                {"guild_id": ctx.guild_id, "channel_id": ctx.voice_channel_id},
+            )
+
+    @tree.command(name="deactivate", description="Disable voice transcription.", guild=guild_scope)
+    async def deactivate(interaction):
+        ctx = context(interaction)
+        if await respond(interaction, lambda: commands.deactivate(ctx), visible=True):
+            privacy_safe_log(
+                "listening_deactivated",
+                {"guild_id": ctx.guild_id, "channel_id": ctx.voice_channel_id},
+            )
+
+    @tree.command(name="status", description="Show DiscordTalk session and queue status.", guild=guild_scope)
+    async def status(interaction):
+        await respond(interaction, lambda: commands.status(context(interaction)))
+
+    @tree.command(name="privacy", description="Show active privacy and consent controls.", guild=guild_scope)
+    async def privacy(interaction):
+        await respond(interaction, lambda: commands.privacy(context(interaction)), visible=True)
+
+    @tree.command(name="ignore-me", description="Ignore your voice before buffering.", guild=guild_scope)
+    async def ignore_me(interaction):
+        await respond(interaction, lambda: commands.ignore_me(context(interaction)))
+
+    @tree.command(name="unignore-me", description="Allow your voice to be processed again.", guild=guild_scope)
+    async def unignore_me(interaction):
+        await respond(interaction, lambda: commands.unignore_me(context(interaction)))
+
+    @tree.command(name="stop", description="Stop current and queued assistant speech.", guild=guild_scope)
+    async def stop(interaction):
+        await respond(interaction, lambda: commands.stop(context(interaction)), visible=True)
+
+    @tree.command(name="ask", description="Send a prompt when response mode is manual.", guild=guild_scope)
+    async def ask(interaction, prompt: str):
+        await respond(
+            interaction,
+            lambda: commands.ask(context(interaction), prompt),
+            visible=True,
+            defer=True,
+        )
+
+    @tree.command(name="clear-history", description="Clear this channel's in-memory chat history.", guild=guild_scope)
+    async def clear_history(interaction):
+        await respond(interaction, lambda: commands.clear_history(context(interaction)))
+
+    @client.event
+    async def on_voice_state_update(member, before, after) -> None:
+        current = commands.current_channel_id
+        if current is None:
+            return
+        before_id = int(before.channel.id) if before.channel is not None else None
+        after_id = int(after.channel.id) if after.channel is not None else None
+        if int(member.id) != adapter.self_guard.bot_user_id:
+            if before_id == current and after_id != current:
+                await asyncio.to_thread(session.router.drop_user, int(member.id))
+            return
+        if after_id is not None and after_id != current:
+            if adapter.channel_allowed(after_id):
+                await session.clear_audio_buffers()
+                await session.clear_history()
+                commands.current_channel_id = after_id
+                gateway.note_channel_moved(after_id)
+                privacy_safe_log("bot_moved", {"from_channel": current, "to_channel": after_id})
+            else:
+                privacy_safe_log("bot_moved_disallowed", {"channel_id": after_id})
+                await watchdog.stop()
+                await commands.leave_internal()
+        elif after_id is None:
+            privacy_safe_log("voice_disconnected", {"channel_id": current})
+            if not settings.discordtalk_discord_auto_reconnect:
+                await watchdog.stop()
+                await session.close()
+                commands.current_channel_id = None
+
+    @client.event
+    async def on_ready() -> None:
+        adapter.self_guard.bot_user_id = int(client.user.id)
+        print(f"DiscordTalk connected as {client.user} (token remains redacted).")
+        if sync_commands:
+            synced = await tree.sync(guild=guild_scope)
+            scope = f"guild {guild_id}" if guild_scope else "global"
+            print(f"Synced {len(synced)} ready-for-use command(s) to {scope}.")
+            await client.close()
+
+    try:
+        await client.start(settings.discord_token, reconnect=settings.discordtalk_discord_auto_reconnect)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        await watchdog.stop()
+        if commands.current_channel_id is not None:
+            await commands.leave_internal()
+        else:
+            await session.close()
+        if not client.is_closed():
+            await client.close()
     return 0
 
 
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="DiscordTalk Discord voice bot")
+    parser.add_argument("--dry-run", action="store_true", help="Validate without connecting")
+    parser.add_argument("--check-config", action="store_true", help="Strict config validation")
+    parser.add_argument("--sync-commands", action="store_true", help="Connect only to sync slash commands")
+    parser.add_argument("--guild-id", type=int, default=None, help="Override guild for command scope")
+    parser.add_argument("--verbose", action="store_true", help="Enable privacy-safe operational logs")
+    return parser
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="DiscordTalk Discord voice bot (default persona: Avalin)")
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Print config and planned commands without connecting",
-    )
-    args = parser.parse_args(argv)
-    return asyncio.run(_async_main(dry_run=args.dry_run))
+    from discordtalk.core.config import get_settings
+
+    args = _build_parser().parse_args(argv)
+    logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING)
+    settings = get_settings()
+    guild_id, errors = _configuration(settings, args.guild_id)
+    if args.dry_run or args.check_config:
+        print_configuration(settings, guild_id=guild_id, errors=errors)
+        if args.check_config and not settings.discord_token:
+            print("  [ERROR] DISCORDTALK_DISCORD_TOKEN is not configured.")
+            return 2
+        return 2 if errors else 0
+    if errors:
+        print_configuration(settings, guild_id=guild_id, errors=errors)
+        return 2
+    if not settings.discord_token:
+        print("Configuration error: DISCORDTALK_DISCORD_TOKEN is required.", file=sys.stderr)
+        return 2
+    try:
+        return asyncio.run(run_live(settings, guild_id=guild_id, sync_commands=args.sync_commands))
+    except KeyboardInterrupt:
+        print("\nDiscordTalk stopped; voice buffers and history cleared.")
+        return 0
 
 
 if __name__ == "__main__":

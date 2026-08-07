@@ -4,9 +4,14 @@ Reference notes for DiscordTalk's recommended stack (default persona: Avalin). P
 
 ## Discord audio
 
-- **discord.py** + **discord-ext-voice-recv** + **PyNaCl** + **FFmpeg**
+- **discord.py 2.x** + **discord-ext-voice-recv 0.5.2a179** + **PyNaCl** + **FFmpeg**
 - `discord-ext-voice-recv` provides an `AudioSink` for **per-user** receive streams (critical vs mixed audio).
 - Treat the extension as experimental: isolate behind `DiscordVoiceGateway`, add reconnect + receive watchdog.
+- The selected receive build declares `discord.py[voice]>=2.5`; DiscordTalk pins the alpha receive
+  build exactly and constrains `discord.py>=2.5,<3` to avoid silently crossing unstable APIs.
+- Decoded sink PCM is 48 kHz stereo. Each user's stream is independently converted to 16 kHz mono
+  before VAD/ASR. Playback uses a memory-backed PCM `AudioSource`, so it creates no temp files or
+  FFmpeg subprocess; the checker still detects FFmpeg for future encoded-media paths.
 - Upstream: https://github.com/imayhaveborkedit/discord-ext-voice-recv
 
 ## VAD
@@ -101,8 +106,8 @@ Rule: prove Discord playback + sentence streaming + interrupts on a fast voice b
 
 Discord-VC-LLM, discospeech, and similar demos prove feasibility. Do not copy wholesale — many are demo-grade or cloud-API dependent.
 
-## Consent commands (planned)
+## Consent commands (implemented)
 
 ```text
-/join /leave /activate /deactivate /privacy /ignore-me /status
+/join /leave /activate /deactivate /privacy /ignore-me /unignore-me /status /stop /clear-history /ask
 ```

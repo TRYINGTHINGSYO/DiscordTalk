@@ -9,7 +9,7 @@ DiscordTalk is a **framework** for local voice assistants and voice-platform bot
 Two frontends share one pipeline today:
 
 1. **Local voice client** — microphone → ASR → LLM → TTS → speakers  
-2. **Discord voice bot** — per-user Discord audio → same pipeline → Discord playback (adapter scaffolded)
+2. **Discord voice bot** — per-user Discord audio → same pipeline → Discord playback
 
 ## Framework layers
 
@@ -55,7 +55,7 @@ Local speakers (sounddevice, serialized and interruptible)
 | Path | Role |
 |------|------|
 | `apps/local_client/` | Desktop mic entry (`--mic`, `--list-devices`, `--dry-run`) |
-| `apps/discord_bot/` | Discord bot entry (scaffold) |
+| `apps/discord_bot/` | Live Discord voice bot, slash commands, and offline config CLI |
 | `src/discordtalk/core/` | Config, conversation, pipeline, privacy |
 | `src/discordtalk/voice/` | Resample, turn collector, mic loop, sounddevice I/O |
 | `src/discordtalk/providers/` | `asr`, `llm`, `tts`, `vad` |
@@ -139,19 +139,35 @@ No stock plugins yet — registry only.
 
 ## Discord isolation
 
-`discord-ext-voice-recv` stays behind `DiscordVoiceGateway` with a receive watchdog. **Receive not started yet.**
+`discord-ext-voice-recv` stays behind `DiscordVoiceGateway`; `gateway.py` is the only module that
+imports the experimental extension or `discord.py`. Receive callbacks return to the asyncio loop
+with `call_soon_threadsafe`, and all higher layers are tested with fake gateways.
+
+```text
+per-user decoded PCM (48 kHz stereo)
+        -> bot/self/consent/ignore/channel filters (before buffering)
+        -> downmix + resample (16 kHz mono)
+        -> one Silero VAD + TurnCollector per Discord user
+        -> bounded finalized-turn FIFO (visible drop-newest diagnostic)
+        -> small ASR worker pool
+        -> one LLM lock + bounded in-memory history per active voice channel
+        -> sentence chunker -> one bounded TTS/playback worker
+        -> memory-backed 48 kHz stereo Discord AudioSource
+```
+
+The receive watchdog checks the sink and voice-connection state instead of elapsed time since the
+last packet. A naturally silent channel therefore remains healthy. Leaving clears each partial
+user buffer, queued turn, playback item, and conversation turn. The SDK-neutral command service
+enforces guild scope, voice-channel membership, and the channel allowlist.
 
 ## Implementation milestones
 
 1. Local microphone → Silero VAD → faster-whisper (**done**)
 2. Transcription → OpenAI-compatible local LLM response (**done**)
 3. Ollama → local Kokoro TTS playback (**done**)
-4. Discord joins and plays a test sound
-5. Discord receives one user's audio
-6. Per-user VAD and transcription on Discord
-7. Wake-name policy in live Discord path
-8. Streamed Discord TTS
-9. Interruptions, consent commands, recovery, server settings
+4. Discord receive + per-user buffering + ASR/LLM/TTS + consent/recovery (**done**)
+5. Microphone barge-in and preemptible active inference
+6. Further provider/platform adapters
 
 ## Latency target
 
