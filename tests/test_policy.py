@@ -13,14 +13,19 @@ sys.path.insert(0, str(SRC))
 
 from discordtalk.core.config.settings import ResponseMode, Settings
 from discordtalk.core.conversation.events import SpeakerRef, Transcript
-from discordtalk.core.conversation.policy import DecisionAction, ResponsePolicy, mentions_wake_name, strip_wake_name
+from discordtalk.core.conversation.policy import (
+    DecisionAction,
+    ResponsePolicy,
+    mentions_wake_name,
+    strip_wake_name,
+)
 from discordtalk.core.privacy import ConsentState, SelfHearingGuard
 
 
 def _transcript(text: str) -> Transcript:
     return Transcript(
         utterance_id="t1",
-        speaker=SpeakerRef(user_id="1", display_name="Blake", source="discord"),
+        speaker=SpeakerRef(user_id="1", display_name="Sample User", source="discord"),
         text=text,
     )
 

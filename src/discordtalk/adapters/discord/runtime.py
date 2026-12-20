@@ -254,6 +254,7 @@ class DiscordVoiceSession:
         self._response_idle = asyncio.Event()
         self._response_idle.set()
         self._llm_lock = asyncio.Lock()
+        self._delivery_lock = asyncio.Lock()
         self._transcript_tasks: set[asyncio.Task[None]] = set()
         self._message_tasks: set[asyncio.Task[None]] = set()
         self._recent_transcript_ids: deque[str] = deque()
@@ -614,7 +615,8 @@ class DiscordVoiceSession:
             },
         )
         try:
-            channel_id = await self.transcript_publisher(transcript)  # type: ignore[misc]
+            async with self._delivery_lock:
+                channel_id = await self.transcript_publisher(transcript)  # type: ignore[misc]
             posted_at = monotonic()
             self.on_diagnostic(
                 "transcript_posted",
@@ -896,8 +898,9 @@ class DiscordVoiceSession:
 
         async def post() -> None:
             try:
-                if generation == self._generation and not self._closing:
-                    await publish(response)
+                async with self._delivery_lock:
+                    if not self._closing:
+                        await publish(response)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - text post must not break voice

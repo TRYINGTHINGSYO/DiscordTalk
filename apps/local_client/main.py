@@ -169,6 +169,7 @@ def build_local_stack(
         allowed_channel_ids=settings.allowed_channel_ids,
     )
     meta = {
+        "assistant_name": str(persona.get("name") or settings.discordtalk_assistant_name),
         "asr_model": model,
         "asr_language": language,
         "asr_device_requested": settings.discordtalk_asr_device,
@@ -365,9 +366,12 @@ def _run_mic_session(
         llm.load()
         if hasattr(asr, "resolved_device") and asr.resolved_device:
             print(f"  ASR loaded on {asr.resolved_device} ({asr.resolved_compute_type})")
+        assistant_name = meta["assistant_name"]
+        wake_names = getattr(settings, "wake_names", None) or [assistant_name]
+        wake_name = wake_names[0]
         print(
-            'DiscordTalk is listening (persona: Avalin). Say "Avalin, ..." to get a reply. '
-            "Ctrl+C to stop."
+            f'DiscordTalk is listening (persona: {assistant_name}). '
+            f'Say "{wake_name}, ..." to get a reply. Ctrl+C to stop.'
         )
         session.run()
     except KeyboardInterrupt:
@@ -409,6 +413,9 @@ def _run_text_turn(
     from discordtalk.voice.playback import PlaybackController, SentenceChunker
 
     conversation = _new_conversation(meta)
+    assistant_name = meta.get("assistant_name", "Avalin")
+    wake_names = getattr(settings, "wake_names", None) or [assistant_name]
+    wake_name = wake_names[0]
     if clear_history:
         conversation.clear()
         print("Conversation history cleared.")
@@ -416,8 +423,8 @@ def _run_text_turn(
         conversation.close()
         print(
             "Use --mic for live capture, or:\n"
-            '  python -m apps.local_client.main --text "Avalin, hello"\n'
-            '  python -m apps.local_client.main --stub --text "Avalin, hello"\n'
+            f'  python -m apps.local_client.main --text "{wake_name}, hello"\n'
+            f'  python -m apps.local_client.main --stub --text "{wake_name}, hello"\n'
             "  python -m apps.local_client.main --mic --dry-run"
         )
         return 0
@@ -448,7 +455,7 @@ def _run_text_turn(
             for sentence in chunker.feed(piece):
                 playback.enqueue(sentence)
         if not printed_reply:
-            print("Avalin: ", end="", flush=True)
+            print(f"{assistant_name}: ", end="", flush=True)
             printed_reply = True
         print(piece, end="", flush=True)
 
@@ -487,10 +494,14 @@ def _run_text_turn(
         if not result.reply:
             if result.decision.reason == "empty_after_wake_name":
                 print(
-                    "No response: say a request after the wake name, for example 'Avalin, hello'."
+                    "No response: say a request after the wake name, "
+                    f"for example '{wake_name}, hello'."
                 )
             else:
-                print('No response (wake-name / policy gated). Try: --text "Avalin, hello"')
+                print(
+                    "No response (wake-name / policy gated). "
+                    f'Try: --text "{wake_name}, hello"'
+                )
             return 0
 
         if offline_stub and not tts_enabled:

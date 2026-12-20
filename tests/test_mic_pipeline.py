@@ -192,12 +192,12 @@ def test_cpu_float16_request_becomes_int8() -> None:
 
 
 def test_privacy_defaults_still_locked() -> None:
-    settings = Settings()
+    settings = Settings(_env_file=None)
     assert settings.discordtalk_store_raw_audio is False
     assert settings.discordtalk_store_transcripts is False
     assert settings.discordtalk_delete_buffers_after_asr is True
-    assert settings.discordtalk_max_utterance_s == 20.0
-    assert settings.discordtalk_vad_min_speech_ms == 250
+    assert settings.discordtalk_max_utterance_s == 30.0
+    assert settings.discordtalk_vad_min_speech_ms == 180
 
 
 def test_energy_stub_vad_turn_complete_sample_based() -> None:

@@ -27,12 +27,14 @@ class DiscordCommandService:
         session: DiscordVoiceSession,
         guild_id: int | None = None,
         announce_listening: bool = True,
+        assistant_name: str = "Avalin",
         on_diagnostic: Callable[[str, dict[str, object]], None] | None = None,
     ) -> None:
         self.adapter = adapter
         self.session = session
         self.guild_id = guild_id
         self.announce_listening = announce_listening
+        self.assistant_name = assistant_name.strip() or "Assistant"
         self.on_diagnostic = on_diagnostic
         self._session_channel_id: int | None = None
         self._transition_channel_id: int | None = None
@@ -61,13 +63,17 @@ class DiscordCommandService:
         session_channel = self._session_channel_id
         gateway = self.adapter.gateway
         if session_channel is None:
-            raise RuntimeError("Avalin is not connected to a voice channel.")
+            raise RuntimeError(f"{self.assistant_name} is not connected to a voice channel.")
         if not gateway.voice_client_connected:
-            raise RuntimeError("Avalin's Discord voice client is not connected.")
+            raise RuntimeError(
+                f"{self.assistant_name}'s Discord voice client is not connected."
+            )
         if gateway.connected_channel_id != session_channel:
             raise RuntimeError("Discord voice session state is not synchronized. Run `/join` again.")
         if context.voice_channel_id != session_channel:
-            raise PermissionError("Join Avalin's voice channel to use this command.")
+            raise PermissionError(
+                f"Join {self.assistant_name}'s voice channel to use this command."
+            )
 
     async def join(self, context: CommandContext) -> str:
         async with self._operation_lock:

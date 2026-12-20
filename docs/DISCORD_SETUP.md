@@ -45,8 +45,9 @@ DISCORDTALK_DISCORD_ALLOWED_CHANNEL_IDS=111111111111111111,222222222222222222
 
 ## 2. Install and validate
 
+Open PowerShell in the cloned DiscordTalk folder, then run:
+
 ```powershell
-cd C:\Users\Blake\source\discordtalk
 py -3.11 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -U pip

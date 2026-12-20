@@ -27,6 +27,7 @@ class ConsentState:
     ignored_user_ids: set[int] = field(default_factory=set)
     announced_at: float | None = None
     activation_channel_id: int | None = None
+    assistant_name: str = "Avalin"
 
     def activate(self, *, announce: bool = True, channel_id: int | None = None) -> str | None:
         self.transcription_active = True
@@ -34,7 +35,7 @@ class ConsentState:
         self.announced_at = monotonic()
         if announce:
             return (
-                "Avalin transcription is now **active**. "
+                f"{self.assistant_name} transcription is now **active**. "
                 "Raw audio is not stored. Use `/deactivate` or `/ignore-me` anytime."
             )
         return None
@@ -43,7 +44,7 @@ class ConsentState:
         self.transcription_active = False
         self.activation_channel_id = None
         if announce:
-            return "Avalin transcription is now **inactive**."
+            return f"{self.assistant_name} transcription is now **inactive**."
         return None
 
     def ignore_user(self, user_id: int) -> None:

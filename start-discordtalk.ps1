@@ -16,6 +16,7 @@ $PythonExe = Join-Path $VenvRoot "Scripts\python.exe"
 $BotExe = Join-Path $VenvRoot "Scripts\discordtalk-discord.exe"
 $BotModule = Join-Path $RepoRoot "apps\discord_bot\main.py"
 $EnvironmentFile = Join-Path $RepoRoot ".env"
+$AssistantConfigFile = Join-Path $RepoRoot "config\assistant.json"
 $OllamaApiRoot = "http://127.0.0.1:11434"
 $LocalAppData = [Environment]::GetFolderPath("LocalApplicationData")
 $StateDirectory = Join-Path $LocalAppData "DiscordTalk"
@@ -192,6 +193,25 @@ function Invoke-EnvironmentCheck {
 }
 
 function Get-ConfiguredModel {
+    if (Test-Path -LiteralPath $AssistantConfigFile -PathType Leaf) {
+        try {
+            $assistantConfig = Get-Content -Raw -LiteralPath $AssistantConfigFile | ConvertFrom-Json
+            $modelProperty = $assistantConfig.PSObject.Properties["model"]
+            if ($null -ne $modelProperty -and $null -ne $modelProperty.Value) {
+                $nameProperty = $modelProperty.Value.PSObject.Properties["name"]
+                if ($null -ne $nameProperty) {
+                    $jsonModel = [string]$nameProperty.Value
+                    if (-not [string]::IsNullOrWhiteSpace($jsonModel)) {
+                        return $jsonModel.Trim()
+                    }
+                }
+            }
+        }
+        catch {
+            throw "Could not read config\assistant.json: $($_.Exception.Message)"
+        }
+    }
+
     if (-not (Test-Path -LiteralPath $EnvironmentFile -PathType Leaf)) {
         throw ".env is missing. Copy .env.example to .env and fill in the existing local configuration."
     }

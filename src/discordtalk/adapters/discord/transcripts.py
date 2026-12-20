@@ -62,12 +62,13 @@ def format_transcript_message(transcript: Transcript) -> str | None:
     return prefix + safe_text
 
 
-def format_assistant_message(text: str) -> str | None:
+def format_assistant_message(text: str, assistant_name: str = "Avalin") -> str | None:
     """Return one compact final response, never a stream of partial messages."""
     cleaned = _compact(text)
     if not cleaned:
         return None
-    prefix = "**Avalin:** "
+    label = _escape_discord_markdown(_compact(assistant_name) or "Assistant")
+    prefix = f"**{label}:** "
     available = max(1, DISCORD_MESSAGE_LIMIT - len(prefix))
     safe_text = _escape_discord_markdown(cleaned)
     if len(safe_text) > available:
@@ -81,6 +82,7 @@ class DiscordTranscriptPublisher:
 
     client: DiscordTextClient
     guild_id: int | None
+    assistant_name: str = "Avalin"
     configured_channel_id: int | None = None
     fallback_channel_id: int | None = None
     display: TranscriptDisplay = TranscriptDisplay.MESSAGES
@@ -110,7 +112,7 @@ class DiscordTranscriptPublisher:
         return await self._publish(message)
 
     async def publish_assistant(self, text: str) -> int | None:
-        message = format_assistant_message(text)
+        message = format_assistant_message(text, self.assistant_name)
         if message is None:
             return None
         return await self._publish(message)

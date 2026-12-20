@@ -1,13 +1,17 @@
-"""Application settings loaded from environment / .env (privacy-first defaults)."""
+"""Application settings loaded from .env plus an easy, non-secret JSON file."""
 
 from __future__ import annotations
 
+import json
 from enum import Enum
 from functools import lru_cache
 from pathlib import Path
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+PROJECT_ROOT = Path(__file__).resolve().parents[4]
+DEFAULT_ASSISTANT_CONFIG_PATH = PROJECT_ROOT / "config" / "assistant.json"
 
 
 class ResponseMode(str, Enum):
@@ -19,7 +23,7 @@ class ResponseMode(str, Enum):
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=PROJECT_ROOT / ".env",
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=False,
@@ -57,6 +61,7 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
 
     # Policy
+    discordtalk_assistant_name: str = "Avalin"
     discordtalk_response_mode: ResponseMode = ResponseMode.WAKE_NAME
     discordtalk_wake_names: str = "Avalin,avalin"
     discordtalk_require_activation_announcement: bool = True
@@ -114,10 +119,11 @@ class Settings(BaseSettings):
     discordtalk_tts_queue_size: int = 4
 
     # Paths
-    discordtalk_persona_path: Path = Path("config/persona.yaml")
-    discordtalk_prompts_path: Path = Path("config/prompts.yaml")
-    discordtalk_data_dir: Path = Path("data")
-    discordtalk_models_dir: Path = Path("models")
+    discordtalk_assistant_config_path: Path = DEFAULT_ASSISTANT_CONFIG_PATH
+    discordtalk_persona_path: Path = PROJECT_ROOT / "config" / "persona.yaml"
+    discordtalk_prompts_path: Path = PROJECT_ROOT / "config" / "prompts.yaml"
+    discordtalk_data_dir: Path = PROJECT_ROOT / "data"
+    discordtalk_models_dir: Path = PROJECT_ROOT / "models"
 
     @field_validator(
         "discordtalk_store_raw_audio",
@@ -130,6 +136,19 @@ class Settings(BaseSettings):
         if value is None or value == "":
             return False
         return value
+
+    @field_validator(
+        "discordtalk_assistant_config_path",
+        "discordtalk_persona_path",
+        "discordtalk_prompts_path",
+        "discordtalk_data_dir",
+        "discordtalk_models_dir",
+        mode="after",
+    )
+    @classmethod
+    def _resolve_project_path(cls, value: Path) -> Path:
+        """Keep all project paths working even when launched from another folder."""
+        return value if value.is_absolute() else PROJECT_ROOT / value
 
     @property
     def wake_names(self) -> list[str]:
@@ -188,12 +207,100 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
-    return Settings()
+    return apply_assistant_config(Settings())
+
+
+def load_assistant_config(path: Path = DEFAULT_ASSISTANT_CONFIG_PATH) -> dict:
+    """Load the safe, user-editable assistant identity/voice/model settings."""
+    if not path.exists():
+        return {}
+    try:
+        with path.open(encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Could not read assistant settings file {path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise TypeError(f"Assistant settings file must contain a JSON object: {path}")
+    return data
+
+
+def _config_section(data: dict, name: str) -> dict:
+    value = data.get(name, {})
+    if not isinstance(value, dict):
+        raise TypeError(f"Assistant settings '{name}' must be a JSON object.")
+    return value
+
+
+def _nonempty_config_string(value: object, label: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"Assistant settings '{label}' must be non-empty text.")
+    return value.strip()
+
+
+def apply_assistant_config(settings: Settings, path: Path | None = None) -> Settings:
+    """Overlay safe JSON choices on .env while leaving secrets in .env only."""
+    config_path = path or settings.discordtalk_assistant_config_path
+    data = load_assistant_config(config_path)
+    if not data:
+        return settings
+
+    assistant = _config_section(data, "assistant")
+    voice = _config_section(data, "voice")
+    model = _config_section(data, "model")
+    updates: dict[str, object] = {}
+
+    if "name" in assistant:
+        name = _nonempty_config_string(assistant["name"], "assistant.name")
+        updates["discordtalk_assistant_name"] = name
+        if "wake_names" not in assistant:
+            updates["discordtalk_wake_names"] = name
+    if "wake_names" in assistant:
+        raw_names = assistant["wake_names"]
+        if not isinstance(raw_names, list):
+            raise TypeError("Assistant settings 'assistant.wake_names' must be a JSON list.")
+        names = [
+            _nonempty_config_string(item, "assistant.wake_names[]") for item in raw_names
+        ]
+        if not names:
+            raise ValueError("Assistant settings 'assistant.wake_names' cannot be empty.")
+        updates["discordtalk_wake_names"] = ",".join(names)
+
+    if "enabled" in voice:
+        if not isinstance(voice["enabled"], bool):
+            raise TypeError("Assistant settings 'voice.enabled' must be true or false.")
+        updates["discordtalk_tts_enabled"] = voice["enabled"]
+    if "name" in voice:
+        updates["discordtalk_tts_voice"] = _nonempty_config_string(
+            voice["name"], "voice.name"
+        )
+    if "speed" in voice:
+        speed = voice["speed"]
+        if isinstance(speed, bool) or not isinstance(speed, (int, float)):
+            raise TypeError("Assistant settings 'voice.speed' must be a number.")
+        if not 0.5 <= float(speed) <= 2.0:
+            raise ValueError("Assistant settings 'voice.speed' must be between 0.5 and 2.0.")
+        updates["discordtalk_tts_speed"] = float(speed)
+
+    if "name" in model:
+        updates["discordtalk_llm_model"] = _nonempty_config_string(
+            model["name"], "model.name"
+        )
+
+    return settings.model_copy(update=updates)
 
 
 def load_persona(path: Path | None = None) -> dict:
-    persona_path = path or get_settings().discordtalk_persona_path
-    return _load_yaml_mapping(persona_path, "Persona")
+    settings = get_settings()
+    persona_path = path or settings.discordtalk_persona_path
+    persona = dict(_load_yaml_mapping(persona_path, "Persona"))
+    persona["name"] = settings.discordtalk_assistant_name
+    persona["wake_names"] = settings.wake_names
+    prompt = persona.get("system_prompt")
+    if isinstance(prompt, str):
+        persona["system_prompt"] = prompt.replace(
+            "{assistant_name}", settings.discordtalk_assistant_name
+        )
+    return persona
 
 
 def load_prompts(path: Path | None = None) -> dict:

@@ -1,0 +1,16 @@
+{
+  "assistant": {
+    "name": "Avalin",
+    "wake_names": [
+      "Avalin"
+    ]
+  },
+  "voice": {
+    "enabled": true,
+    "name": "af_heart",
+    "speed": 1.0
+  },
+  "model": {
+    "name": "qwen3:8b"
+  }
+}

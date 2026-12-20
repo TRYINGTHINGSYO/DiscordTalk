@@ -1191,39 +1191,55 @@ def test_no_llm_call_when_wake_name_policy_rejects_discord_turn() -> None:
     asyncio.run(scenario())
 
 
-def test_transcript_posting_enabled_completes_before_llm() -> None:
+def test_transcript_and_assistant_delivery_order_with_concurrent_llm() -> None:
     async def scenario() -> None:
         order: list[str] = []
         posted: list[Transcript] = []
+        release_transcript = asyncio.Event()
+        assistant_posted = asyncio.Event()
 
-        async def publish(transcript: Transcript) -> int:
-            order.append("transcript_send_started")
-            posted.append(transcript)
-            await asyncio.sleep(0)
-            order.append("transcript_send_completed")
-            return 99
+        class Publisher:
+            async def __call__(self, transcript: Transcript) -> int:
+                order.append("transcript_send_started")
+                posted.append(transcript)
+                await release_transcript.wait()
+                order.append("transcript_send_completed")
+                return 99
+
+            async def publish_assistant(self, response: str) -> None:
+                assert response.strip()
+                order.append("assistant_posted")
+                assistant_posted.set()
 
         class OrderedLLM(FakeLLM):
             def stream(self, messages) -> Iterator[LLMChunk]:
                 order.append("llm_started")
                 yield from super().stream(messages)
 
-        _gateway, adapter, session, _asr, _llm, _tts = make_session(
+        _gateway, adapter, session, *_ = make_session(
             tts_enabled=False,
             post_transcripts=True,
-            transcript_publisher=publish,
+            post_ai_responses=True,
+            transcript_publisher=Publisher(),
         )
         session.llm = OrderedLLM()
         await session.start()
         adapter.consent.activate(announce=False, channel_id=10)
-        await session._process_turn(utterance())
-        assert order == [
-            "transcript_send_started",
-            "transcript_send_completed",
-            "llm_started",
-        ]
-        assert posted[0].text == "Avalin, hello"
-        await session.close()
+        try:
+            await asyncio.wait_for(session._process_turn(utterance()), timeout=2)
+            await asyncio.sleep(0)
+            assert order == ["transcript_send_started", "llm_started"]
+            assert posted[0].text == "Avalin, hello"
+            release_transcript.set()
+            await asyncio.wait_for(assistant_posted.wait(), timeout=2)
+            assert order == [
+                "transcript_send_started",
+                "llm_started",
+                "transcript_send_completed",
+                "assistant_posted",
+            ]
+        finally:
+            await session.close()
 
     asyncio.run(scenario())
 
@@ -1301,11 +1317,11 @@ def test_duplicate_finalized_transcript_is_posted_once() -> None:
 def test_transcript_message_uses_display_name_and_safe_fallback() -> None:
     named = Transcript(
         utterance_id="named",
-        speaker=SpeakerRef("42", "FSBLAKER", "discord", "20", "10"),
+        speaker=SpeakerRef("42", "Sample User", "discord", "20", "10"),
         text="what are we doing tonight?",
     )
     assert format_transcript_message(named) == (
-        "🎤 **FSBLAKER:** what are we doing tonight?"
+        "🎤 **Sample User:** what are we doing tonight?"
     )
 
     fallback = Transcript(
@@ -1341,12 +1357,12 @@ def test_transcript_publisher_uses_active_session_channel_fallback() -> None:
         publisher.set_fallback_channel_id(55)
         transcript = Transcript(
             utterance_id="fallback-channel",
-            speaker=SpeakerRef("42", "FSBLAKER", "discord", "20", "10"),
+            speaker=SpeakerRef("42", "Sample User", "discord", "20", "10"),
             text="hello",
         )
         assert await publisher(transcript) == 55
         assert client.lookups == [55]
-        assert channel.messages == ["🎤 **FSBLAKER:** hello"]
+        assert channel.messages == ["🎤 **Sample User:** hello"]
 
     asyncio.run(scenario())
 
