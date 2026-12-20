@@ -1,5 +1,7 @@
 # DiscordTalk
 
+[Windows setup](#quick-start-windows) · [Discord setup](docs/DISCORD_SETUP.md) · [Privacy](docs/PRIVACY.md) · [Architecture](docs/ARCHITECTURE.md)
+
 Modular **local voice assistant** and **Discord voice-channel** framework.
 
 - **Repository / product:** DiscordTalk  
@@ -426,6 +428,10 @@ pytest
   native inference calls are not preemptible; stale results/audio are discarded afterward.
 - History is intentionally process-local, so separate `--text` invocations do not share turns.
 - Health checks do not generate text or spoken audio and are not latency benchmarks.
+
+## Contributing
+
+Identify the affected provider or adapter and include a minimal reproduction. Run `pytest` and separate local checks from live channel tests. Use synthetic audio and remove tokens, channel identifiers and transcripts.
 
 ## License
 
